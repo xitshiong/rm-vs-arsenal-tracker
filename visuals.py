@@ -232,18 +232,26 @@ def draw_broadcast(source, record, opacity):
     players = {}
     scale = source.shape[0] / 1080
     glow = np.zeros_like(source)
-    for player in record["people"]:
-        x, y, u, v = player["box"]
-        feet = (round((x+u)/2), round(v-1))
-        width = max(round(9*scale), round((v-y)*.21))
+    for ident, ring in info["rings"].items():
+        feet = tuple(map(round, ring["center"]))
+        width = max(round(9*scale), round(ring["height"]*.21))
         axes = (width, max(2, round(width*.27)))
-        color = bgr({"arsenal": "#ff5365", "madrid": "#70efff"}.get(player["team"], "#d6e0dc"))
-        active = player["id"] == spotlight.get("carrier")
-        stroke = max(1, round(scale*(3.5 if active else 2)))
-        cv2.ellipse(glow, feet, axes, 0, 0, 360, color, stroke*2, cv2.LINE_AA)
-        cv2.ellipse(out, feet, axes, 0, 0, 360, (25, 36, 30), stroke+2, cv2.LINE_AA)
-        cv2.ellipse(out, feet, axes, 0, 0, 360, color, stroke, cv2.LINE_AA)
-        players[player["id"]] = (player, feet, color)
+        color = bgr({"arsenal": "#ff5365", "madrid": "#70efff"}.get(ring["team"], "#d6e0dc"))
+        stroke = max(1, round(scale*2))
+        alpha = ring["alpha"]
+        cv2.ellipse(glow, feet, axes, 0, 0, 360, tuple(round(c*alpha) for c in color), stroke*2, cv2.LINE_AA)
+        pad = stroke+3
+        x, y = feet
+        x0, x1 = max(0, x-axes[0]-pad), min(out.shape[1], x+axes[0]+pad+1)
+        y0, y1 = max(0, y-axes[1]-pad), min(out.shape[0], y+axes[1]+pad+1)
+        if x1 > x0 and y1 > y0:
+            region = out[y0:y1, x0:x1]
+            layer = region.copy()
+            center = (x-x0, y-y0)
+            cv2.ellipse(layer, center, axes, 0, 0, 360, (25, 36, 30), stroke+2, cv2.LINE_AA)
+            cv2.ellipse(layer, center, axes, 0, 0, 360, color, stroke, cv2.LINE_AA)
+            cv2.addWeighted(layer, alpha, region, 1-alpha, 0, dst=region)
+        players[ident] = (ring, feet, color)
     cv2.addWeighted(out, 1, cv2.GaussianBlur(glow, (0, 0), max(1., 3*scale)), .65, 0, dst=out)
 
     h = record["projection"]
@@ -295,7 +303,7 @@ def draw_broadcast(source, record, opacity):
             broadcast_label(out, mid, f"{spotlight['distanceM']:.1f} m", color, scale=.46*scale, below=True)
         speed = player.get("speedKmh")
         label = "BALL CARRIER" if speed is None else f"BALL CARRIER  /  {speed:.1f} km/h"
-        broadcast_label(out, (feet[0], player["box"][1]-10*scale), label, color, scale=.59*scale)
+        broadcast_label(out, (feet[0], feet[1]-player["height"]-10*scale), label, color, scale=.59*scale)
     return out if opacity >= 1 else cv2.addWeighted(out, opacity, source, 1-opacity, 0)
 
 

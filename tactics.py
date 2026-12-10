@@ -1,7 +1,9 @@
 from collections import defaultdict
+from itertools import groupby
 
 import numpy as np
 
+from broadcast_tracks import broadcast_rings
 from pitch import on_pitch, project
 
 PITCH = np.array([[0., 0.], [105., 0.], [105., 68.], [0., 68.]])
@@ -160,24 +162,29 @@ def add_broadcast_tactics(tracks, keyframes=(), possession_team=None):
     if not broadcast_sequence(frames):
         raise ValueError("Broadcast layout requires one contiguous source sequence.")
     screens = broadcast_ball(frames, keyframes, fps)
+    rings = broadcast_rings(frames, fps)
     ball_pitch, carriers, rosters = [], [], []
-    for frame, screen in zip(frames, screens):
+    incumbent = None
+    for frame, screen, visible in zip(frames, screens, rings):
         matrix = frame["projection"]
         pos = project(np.linalg.inv(matrix), [screen])[0] if matrix is not None and screen is not None else None
         ball_pitch.append(pos if pos is not None and on_pitch(pos) else None)
-        roster = {p["id"]: p for p in frame["people"] if p["team"] in SIDES and p["pitch"] is not None}
+        roster = {ident: p for ident, p in visible.items() if p["team"] in SIDES and p["pitch"] is not None}
         rosters.append(roster)
-        near = min(((np.linalg.norm(pos - p["pitch"]), ident) for ident, p in roster.items()
-                    if possession_team is None or p["team"] == possession_team),
-                   default=None) if ball_pitch[-1] is not None else None
-        carriers.append(near[1] if near and near[0] <= 2.1 else None)
+        nearby = {ident: np.linalg.norm(pos-p["pitch"]) for ident, p in roster.items()
+                  if possession_team is None or p["team"] == possession_team} if ball_pitch[-1] is not None else {}
+        nearest = min(nearby, key=nearby.get, default=None)
+        distance = nearby.get(incumbent, np.inf)
+        if nearest is None or distance > min(2.6, nearby[nearest]+.55):
+            incumbent = nearest if nearest is not None and nearby[nearest] <= 2.1 else None
+        carriers.append(incumbent)
 
     # Require repeated proximity; brief occlusions between observations of the same player are bridged.
     radius = max(1, round(fps * .10))
     stable = []
-    for i, candidate in enumerate(carriers):
-        window = carriers[max(0, i-radius):i+radius+1]
-        stable.append(candidate if candidate is not None and window.count(candidate) >= radius else None)
+    for candidate, run in groupby(carriers):
+        count = len(list(run))
+        stable.extend([candidate if count >= radius else None]*count)
     last = None
     events = []
     for i, ident in enumerate(stable):
@@ -186,7 +193,7 @@ def add_broadcast_tactics(tracks, keyframes=(), possession_team=None):
         if last is not None:
             j, previous = last
             elapsed = (i-j)/fps
-            if ident == previous and elapsed <= .24:
+            if ident == previous and elapsed <= .36:
                 for k in range(j+1, i):
                     if ident in rosters[k]:
                         stable[k] = ident
@@ -200,17 +207,30 @@ def add_broadcast_tactics(tracks, keyframes=(), possession_team=None):
         last = i, ident
 
     distances = defaultdict(list)
+    last_carrier = defender = challenger = None
+    challenge_frames = 0
     for i, (frame, ident, roster) in enumerate(zip(frames, stable, rosters)):
         spotlight = None
+        if ident != last_carrier:
+            last_carrier, defender, challenger, challenge_frames = ident, None, None, 0
         if ident in roster:
             carrier = roster[ident]
             spotlight = {"carrier": ident}
-            opponents = [(np.linalg.norm(np.subtract(carrier["pitch"], p["pitch"])), other)
-                         for other, p in roster.items() if p["team"] != carrier["team"]]
+            opponents = {other: np.linalg.norm(np.subtract(carrier["pitch"], p["pitch"]))
+                         for other, p in roster.items() if p["team"] != carrier["team"]}
             if opponents:
-                distance, defender = min(opponents)
+                nearest = min(opponents, key=opponents.get)
+                if defender not in opponents:
+                    defender, challenger, challenge_frames = nearest, None, 0
+                elif opponents[nearest] + .55 < opponents[defender]:
+                    challenge_frames = challenge_frames+1 if challenger == nearest else 1
+                    challenger = nearest
+                    if challenge_frames >= max(2, round(fps*.13)):
+                        defender, challenger, challenge_frames = nearest, None, 0
+                else:
+                    challenger, challenge_frames = None, 0
                 samples = distances[ident, defender]
-                samples.append((i, distance))
+                samples.append((i, opponents[defender]))
                 spotlight.update(defender=defender, distanceM=round(float(np.median(
                     [d for n, d in samples if i-n <= radius*2])), 1))
 
@@ -225,6 +245,6 @@ def add_broadcast_tactics(tracks, keyframes=(), possession_team=None):
                 trail.append((k, ball_pitch[k]))
         arc = next(((ends, min(1., (i-j+1)/max(1, k-j)), 1-max(0., (i-k)/(.38*fps)))
                     for j, k, ends in events if j < i < k + .38*fps), None)
-        frame["broadcast"] = {"spotlight": spotlight, "ballTrail": [
+        frame["broadcast"] = {"rings": rings[i], "spotlight": spotlight, "ballTrail": [
             (pos.tolist(), (i-n)/(fps*.48)) for n, pos in reversed(trail)
         ], "ballScreen": screens[i] if trail and trail[0][0] == i else None, "passArc": arc}

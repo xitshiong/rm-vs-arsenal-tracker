@@ -112,8 +112,7 @@ def render(clip, tracks, output, square=True, stills_only=False, *,
             def still_score(index):
                 record = tracks["frames"][index]
                 spotlight = record["broadcast"]["spotlight"] or {}
-                speed = any(p["id"] == spotlight.get("carrier") and p.get("speedKmh") is not None
-                            for p in record["people"])
+                speed = record["broadcast"]["rings"].get(spotlight.get("carrier"), {}).get("speedKmh") is not None
                 return (speed, "distanceM" in spotlight, bool(record["broadcast"]["passArc"]),
                         spotlight.get("distanceM", 0))
 

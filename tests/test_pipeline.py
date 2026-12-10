@@ -8,6 +8,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
+from broadcast_tracks import broadcast_rings
 from pitch import calibrate, initial_projection, project
 from run import at_frame, create_viewer, render
 from tactics import add_broadcast_tactics, add_tactics, breakdown_index, control_zones, passing_lanes
@@ -18,7 +19,8 @@ from visuals import Presentation, draw_annotations, draw_radar
 class PipelineTests(unittest.TestCase):
     def test_broadcast_possession_pass_distance_and_trail(self):
         def player(ident, team, pitch):
-            return dict(id=ident, team=team, pitch=pitch)
+            x, y = pitch
+            return dict(id=ident, team=team, pitch=pitch, box=[x-2, y-5, x+2, y])
 
         frames = []
         for n in range(30):
@@ -60,10 +62,12 @@ class PipelineTests(unittest.TestCase):
 
     def test_broadcast_uses_foot_rings_without_boxes_or_player_trails(self):
         player = dict(id="a", team="madrid", box=[230, 120, 255, 220], trail=[[170, 216], [230, 220]])
+        player["pitch"] = None
         record = dict(sourceFrame=60, people=[player], projection=None, broadcast={
             "spotlight": None, "ballTrail": [], "passArc": None,
         })
         tracks = dict(fps=30, frames=[record]*61)
+        record["broadcast"]["rings"] = broadcast_rings(tracks["frames"], 30)[60]
         source = np.zeros((360, 640, 3), dtype=np.uint8)
         presentation = Presentation(tracks, layout="broadcast")
         raw = presentation.content(source, 0)
@@ -72,6 +76,41 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(frame[652:669, 700:750].any())
         self.assertFalse(frame[:600].any())
         self.assertFalse(frame[:, :620].any())
+
+    def test_broadcast_rings_bridge_gaps_and_id_switches_and_fade(self):
+        frames = []
+        for i in range(30):
+            people = []
+            if i in range(2, 25) and i != 8 and i != 14:
+                x = 100+i
+                height = 100 + 8*(-1)**i
+                people.append(dict(id="first" if i < 14 else "second",
+                                   team="arsenal" if i == 5 else "madrid",
+                                   pitch=[i, 10], box=[x-8, 200-height, x+8, 200]))
+            if i == 10:
+                people.append(dict(id="blip", team="arsenal", pitch=None, box=[20, 50, 40, 200]))
+            frames.append(dict(people=people))
+        rings = broadcast_rings(frames, 30)
+        self.assertTrue(all(set(rings[i]) == {"first"} for i in range(2, 25)))
+        self.assertTrue(all(rings[i]["first"]["team"] == "madrid" for i in range(2, 25)))
+        self.assertLess(rings[2]["first"]["alpha"], rings[5]["first"]["alpha"])
+        self.assertLess(rings[24]["first"]["alpha"], rings[21]["first"]["alpha"])
+        self.assertLess(abs(rings[12]["first"]["height"]-rings[13]["first"]["height"]), 16)
+        self.assertEqual(rings[14]["first"]["pitch"], [14, 10])
+        self.assertFalse(rings[25])
+
+    def test_broadcast_spotlight_resists_brief_challengers(self):
+        frames = []
+        for i in range(30):
+            people = []
+            for ident, team, x in (("carrier", "madrid", 20), ("teammate", "madrid", 22),
+                                   ("defender", "arsenal", 17), ("rival", "arsenal", 25 if i not in (10, 11) else 22)):
+                people.append(dict(id=ident, team=team, pitch=[x, 20], box=[x-1, 15, x+1, 20]))
+            frames.append(dict(shot=0, sourceFrame=i, projection=np.eye(3).tolist(),
+                               people=people, ball={"screen": [22 if i in (10, 11) else 20, 20]}))
+        add_broadcast_tactics(dict(fps=30, frames=frames))
+        self.assertTrue(all(f["broadcast"]["spotlight"]["carrier"] == "carrier" for f in frames))
+        self.assertTrue(all(f["broadcast"]["spotlight"]["defender"] == "defender" for f in frames))
 
     def test_footage_layout_fills_square_and_follows_focus(self):
         source = np.empty((120, 240, 3), np.uint8)
