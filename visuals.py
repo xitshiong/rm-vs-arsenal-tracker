@@ -223,6 +223,42 @@ def broadcast_label(image, anchor, label, color, *, scale, below=False):
     cv2.putText(image, label, (left+pad, top+pad+h), face, scale, (246, 251, 248), weight, cv2.LINE_AA)
 
 
+def draw_formation(image, glow_layer, formation, scale):
+    matrix, alpha = formation["projection"], formation["alpha"]
+    back = bgr("#ff8495")
+    mid = bgr("#ffd0d4")
+    highlight = bgr("#ffb56e")
+
+    def pixels(points):
+        return np.rint(project(matrix, points)).astype(np.int32)
+
+    band = image.copy()
+    cv2.fillPoly(band, [pixels(formation["band"])], back, cv2.LINE_AA)
+    cv2.addWeighted(band, .12*alpha, image, 1-.12*alpha, 0, dst=image)
+
+    overlay = image.copy()
+    for key, color, weight in (("midfield", mid, 1.7), ("back", back, 2.5)):
+        path = pixels(formation[key])
+        cv2.polylines(glow_layer, [path], False, tuple(round(c*.48*alpha) for c in color),
+                      max(2, round((weight+4)*scale)), cv2.LINE_AA)
+        cv2.polylines(overlay, [path], False, (56, 47, 86), max(2, round((weight+3)*scale)), cv2.LINE_AA)
+        cv2.polylines(overlay, [path], False, color, max(1, round(weight*scale)), cv2.LINE_AA)
+    far_end = pixels(formation["back"][:1])[0]
+    broadcast_label(overlay, (far_end[0]+24*scale, far_end[1]-9*scale),
+                    f"BACK WIDTH  {formation['widthM']:.0f} m", back, scale=.48*scale)
+    gap_at = pixels([formation["gapAt"]])[0]
+    broadcast_label(overlay, (gap_at[0]+32*scale, gap_at[1]+5*scale),
+                    f"{formation['gapM']:.1f} m GAP", mid, scale=.45*scale, below=True)
+    if formation["highlight"] is not None:
+        a, b = pixels(formation["highlight"])
+        glow = overlay.copy()
+        cv2.line(glow, a, b, (46, 83, 171), max(3, round(9*scale)), cv2.LINE_AA)
+        cv2.line(glow, a, b, highlight, max(2, round(4*scale)), cv2.LINE_AA)
+        strength = formation["highlightAlpha"]
+        cv2.addWeighted(glow, strength, overlay, 1-strength, 0, dst=overlay)
+    cv2.addWeighted(overlay, alpha*.88, image, 1-alpha*.88, 0, dst=image)
+
+
 def draw_broadcast(source, record, opacity):
     if opacity <= 0:
         return source
@@ -232,6 +268,8 @@ def draw_broadcast(source, record, opacity):
     players = {}
     scale = source.shape[0] / 1080
     glow = np.zeros_like(source)
+    if "formation" in info:
+        draw_formation(out, glow, info["formation"], scale)
     for ident, ring in info["rings"].items():
         feet = tuple(map(round, ring["center"]))
         width = max(round(9*scale), round(ring["height"]*.21))

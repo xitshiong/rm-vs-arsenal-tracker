@@ -10,6 +10,7 @@
   "crop": [0, 164, 2940, 1504],
   "referenceSize": [1470, 752],
   "broadcastPossessionTeam": "madrid",
+  "broadcastFormation": {"team": "arsenal", "goalX": 0},
   "broadcastBall": [
     [3.65, 701, 1168], [3.90, 704, 1178], [4.13, 701, 1182], [4.37, 745, 1185],
     [4.60, 741, 1187], [4.83, 768, 1184], [5.07, 751, 1157], [5.30, 720, 1154],

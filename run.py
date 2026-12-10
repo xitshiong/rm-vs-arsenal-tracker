@@ -5,6 +5,7 @@ from pathlib import Path
 
 import cv2
 
+from formation import add_formation
 from pitch import pitch_lines
 from tactics import add_broadcast_tactics
 from track import arguments, crop_frame, cropped_size, make_tracks
@@ -85,9 +86,11 @@ def previews(capture, tracks, presentations, output):
 
 def render(clip, tracks, output, square=True, stills_only=False, *,
            layout="dashboard", show_control=True, square_focus=(),
-           broadcast_ball=(), broadcast_possession_team=None):
+           broadcast_ball=(), broadcast_possession_team=None, broadcast_formation=None):
     if layout == "broadcast":
         add_broadcast_tactics(tracks, broadcast_ball, broadcast_possession_team)
+        if broadcast_formation:
+            add_formation(tracks["frames"], tracks["fps"], broadcast_formation["team"], broadcast_formation["goalX"])
         square = False
     if layout == "dashboard":
         create_viewer(tracks, output / "viewer.html", show_control=show_control)
@@ -113,7 +116,9 @@ def render(clip, tracks, output, square=True, stills_only=False, *,
                 record = tracks["frames"][index]
                 spotlight = record["broadcast"]["spotlight"] or {}
                 speed = record["broadcast"]["rings"].get(spotlight.get("carrier"), {}).get("speedKmh") is not None
-                return (speed, "distanceM" in spotlight, bool(record["broadcast"]["passArc"]),
+                formation = record["broadcast"].get("formation", {})
+                return (formation.get("alpha", 0) >= .8 and formation.get("highlight") is not None,
+                        speed, "distanceM" in spotlight, bool(record["broadcast"]["passArc"]),
                         spotlight.get("distanceM", 0))
 
             index = max(choices, key=still_score)
@@ -160,5 +165,6 @@ if __name__ == "__main__":
     render(args.clip, tracks, args.out, square=not args.no_square, stills_only=args.stills_only,
            layout=args.layout or profile.get("layout", "dashboard"), show_control=profile.get("showControl", True),
            square_focus=profile.get("squareFocus", ()), broadcast_ball=profile.get("broadcastBall", ()),
-           broadcast_possession_team=profile.get("broadcastPossessionTeam"))
+           broadcast_possession_team=profile.get("broadcastPossessionTeam"),
+           broadcast_formation=profile.get("broadcastFormation"))
     print(f"Wrote deliverables to {args.out.resolve()}", flush=True)

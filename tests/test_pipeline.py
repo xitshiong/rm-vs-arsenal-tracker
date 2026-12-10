@@ -9,14 +9,48 @@ import cv2
 import numpy as np
 
 from broadcast_tracks import broadcast_rings
+from formation import add_formation, stable_memberships
 from pitch import calibrate, initial_projection, project
 from run import at_frame, create_viewer, render
 from tactics import add_broadcast_tactics, add_tactics, breakdown_index, control_zones, passing_lanes
 from track import associate_ball, cropped_size, jersey
-from visuals import Presentation, draw_annotations, draw_radar
+from visuals import Presentation, draw_annotations, draw_formation, draw_radar
 
 
 class PipelineTests(unittest.TestCase):
+    def test_defensive_shape_uses_visible_lines_and_highlights_widest_gap_during_pass(self):
+        rings = {f"p{i}": dict(team="arsenal", pitch=p) for i, p in enumerate(
+            [(10, 40), (10, 16), (10, 25), (16, 17), (16, 28), (16, 41)])}
+        rings["attacker"] = dict(team="madrid", pitch=[3, 28])
+        frames = [dict(projection=None if i == 14 else np.eye(3).tolist(),
+                       broadcast=dict(rings=rings, passArc=([[8, 30], [11, 20]], .5, 1.) if i in (13, 14) else None))
+                  for i in range(24)]
+        add_formation(frames, 30, "arsenal", 0)
+        self.assertNotIn("formation", frames[0]["broadcast"])
+        shape = frames[14]["broadcast"]["formation"]
+        np.testing.assert_array_equal(shape["back"], [[10, 16], [10, 25], [10, 40]])
+        np.testing.assert_array_equal(shape["highlight"], [[10, 25], [10, 40]])
+        self.assertAlmostEqual(shape["widthM"], 24)
+        self.assertAlmostEqual(shape["gapM"], 6)
+        self.assertIsNone(frames[15]["broadcast"]["formation"]["highlight"])
+        image = np.zeros((320, 480, 3), dtype=np.uint8)
+        glow = np.zeros_like(image)
+        projection = np.array([[10., 0, 0], [0, 4., 0], [0, 0, 1.]])
+        draw_formation(image, glow, dict(shape, projection=projection, alpha=1.), 1.)
+        self.assertGreater(int(image[110, 100, 2]), int(image[110, 130, 2]))
+        self.assertTrue(glow[110, 100].any())
+        self.assertFalse(image[180, 300].any())
+
+    def test_defensive_shape_ignores_single_frame_depth_reassignment(self):
+        initial = dict(a=[95, 10], b=[95, 20], c=[95, 40],
+                       d=[89, 12], e=[89, 23], f=[89, 39])
+        changed = dict(initial, b=initial["e"], e=initial["b"])
+        history = [initial]*5 + [changed] + [initial]*5 + [changed]*5
+        shape = list(stable_memberships(history, 105, 4))
+        self.assertEqual(shape[4], shape[5])
+        self.assertIn("b", shape[13][0])
+        self.assertIn("e", shape[14][0])
+
     def test_broadcast_possession_pass_distance_and_trail(self):
         def player(ident, team, pitch):
             x, y = pitch
