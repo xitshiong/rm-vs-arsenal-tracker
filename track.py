@@ -213,7 +213,7 @@ def arguments(with_render=False):
     parser.add_argument("--imgsz", type=int, default=1280)
     parser.add_argument("--threads", type=int, default=min(4, os.cpu_count() or 1))
     if with_render:
-        parser.add_argument("--layout", choices=("dashboard", "footage"), help="Override the profile's video layout.")
+        parser.add_argument("--layout", choices=("dashboard", "footage", "broadcast"), help="Override the profile's video layout.")
         parser.add_argument("--reuse-tracks", action="store_true", help="Render the current clip with existing tracks.json.")
         parser.add_argument("--no-square", action="store_true", help="Skip the optional 1080×1080 cut.")
         parser.add_argument("--stills-only", action="store_true", help="Write preview PNGs and the viewer, but no MP4.")

@@ -1,19 +1,78 @@
 import json
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 
 from pitch import calibrate, initial_projection, project
-from run import at_frame, create_viewer
-from tactics import add_tactics, breakdown_index, control_zones, passing_lanes
+from run import at_frame, create_viewer, render
+from tactics import add_broadcast_tactics, add_tactics, breakdown_index, control_zones, passing_lanes
 from track import associate_ball, cropped_size, jersey
 from visuals import Presentation, draw_annotations, draw_radar
 
 
 class PipelineTests(unittest.TestCase):
+    def test_broadcast_possession_pass_distance_and_trail(self):
+        def player(ident, team, pitch):
+            return dict(id=ident, team=team, pitch=pitch)
+
+        frames = []
+        for n in range(30):
+            frames.append(dict(
+                shot=0, sourceFrame=n, projection=np.eye(3).tolist(),
+                ball=dict(screen=[10+max(0, min(20, (n-7)*2)), 20]),
+                people=[player("a", "madrid", [10, 20]), player("b", "madrid", [30, 20]),
+                        player("c", "arsenal", [10, 23]), player("d", "arsenal", [30, 28])],
+            ))
+        tracks = dict(fps=30, frames=frames)
+        add_broadcast_tactics(tracks)
+        self.assertEqual(frames[7]["broadcast"]["spotlight"],
+                         dict(carrier="a", defender="c", distanceM=3.0))
+        self.assertIsNone(frames[12]["broadcast"]["spotlight"])
+        self.assertIsNotNone(frames[12]["broadcast"]["passArc"])
+        self.assertEqual(frames[20]["broadcast"]["spotlight"],
+                         dict(carrier="b", defender="d", distanceM=8.0))
+        self.assertIsNone(frames[29]["broadcast"]["passArc"])
+        trail = frames[15]["broadcast"]["ballTrail"]
+        self.assertGreater(trail[0][1], trail[-1][1])
+        frames[1]["sourceFrame"] = 3
+        with self.assertRaisesRegex(ValueError, "contiguous"):
+            add_broadcast_tactics(tracks)
+
+    def test_broadcast_writes_one_frame_per_source_frame_even_with_freeze(self):
+        frames = [dict(shot=0, sourceFrame=i, projection=None, ball=None, people=[]) for i in range(5, 8)]
+        tracks = dict(fps=30, frames=frames, breakdown=dict(index=1, duration=3))
+        source = np.zeros((12, 24, 3), dtype=np.uint8)
+        with (patch("run.cv2.VideoCapture") as capture, patch("run.cv2.imwrite", return_value=True) as still,
+              patch("run.at_frame", return_value=source) as read, patch("run.encoder") as encoder):
+            encoder.return_value = nullcontext(encoder)
+            capture.return_value.isOpened.return_value = True
+            render(Path("source.mp4"), tracks, Path("outputs"), layout="broadcast")
+            self.assertEqual(encoder.call_args.args[1:3], (1920, 1080))
+            self.assertEqual(encoder.call_count, 1)
+            self.assertEqual(encoder.write.call_count, 3)
+            self.assertEqual([call.args[1] for call in read.call_args_list], [7, 5, 6, 7])
+            self.assertTrue(still.call_args.args[0].endswith("frame-carrier.png"))
+
+    def test_broadcast_uses_foot_rings_without_boxes_or_player_trails(self):
+        player = dict(id="a", team="madrid", box=[230, 120, 255, 220], trail=[[170, 216], [230, 220]])
+        record = dict(sourceFrame=60, people=[player], projection=None, broadcast={
+            "spotlight": None, "ballTrail": [], "passArc": None,
+        })
+        tracks = dict(fps=30, frames=[record]*61)
+        source = np.zeros((360, 640, 3), dtype=np.uint8)
+        presentation = Presentation(tracks, layout="broadcast")
+        raw = presentation.content(source, 0)
+        frame = presentation.content(source, 60)
+        self.assertFalse(raw.any())
+        self.assertTrue(frame[652:669, 700:750].any())
+        self.assertFalse(frame[:600].any())
+        self.assertFalse(frame[:, :620].any())
+
     def test_footage_layout_fills_square_and_follows_focus(self):
         source = np.empty((120, 240, 3), np.uint8)
         source[:, :120] = (50, 100, 150)

@@ -210,6 +210,95 @@ def fill_frame(image, width, height, focus=.5, zoom=1):
                       interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
 
 
+def broadcast_label(image, anchor, label, color, *, scale, below=False):
+    face = cv2.FONT_HERSHEY_DUPLEX
+    weight = max(1, round(scale*2))
+    (w, h), descent = cv2.getTextSize(label, face, scale, weight)
+    pad = round(scale*12)
+    x, y = map(round, anchor)
+    left = max(2, min(image.shape[1]-w-2*pad-2, x-w//2-pad))
+    top = max(2, min(image.shape[0]-h-descent-2*pad-2, y if below else y-h-descent-2*pad))
+    cv2.rectangle(image, (left, top), (left+w+2*pad, top+h+descent+2*pad), (24, 32, 29), -1)
+    cv2.line(image, (left, top), (left, top+h+descent+2*pad), color, weight+1, cv2.LINE_AA)
+    cv2.putText(image, label, (left+pad, top+pad+h), face, scale, (246, 251, 248), weight, cv2.LINE_AA)
+
+
+def draw_broadcast(source, record, opacity):
+    if opacity <= 0:
+        return source
+    out = source.copy()
+    info = record["broadcast"]
+    spotlight = info["spotlight"] or {}
+    players = {}
+    scale = source.shape[0] / 1080
+    glow = np.zeros_like(source)
+    for player in record["people"]:
+        x, y, u, v = player["box"]
+        feet = (round((x+u)/2), round(v-1))
+        width = max(round(9*scale), round((v-y)*.21))
+        axes = (width, max(2, round(width*.27)))
+        color = bgr({"arsenal": "#ff5365", "madrid": "#70efff"}.get(player["team"], "#d6e0dc"))
+        active = player["id"] == spotlight.get("carrier")
+        stroke = max(1, round(scale*(3.5 if active else 2)))
+        cv2.ellipse(glow, feet, axes, 0, 0, 360, color, stroke*2, cv2.LINE_AA)
+        cv2.ellipse(out, feet, axes, 0, 0, 360, (25, 36, 30), stroke+2, cv2.LINE_AA)
+        cv2.ellipse(out, feet, axes, 0, 0, 360, color, stroke, cv2.LINE_AA)
+        players[player["id"]] = (player, feet, color)
+    cv2.addWeighted(out, 1, cv2.GaussianBlur(glow, (0, 0), max(1., 3*scale)), .65, 0, dst=out)
+
+    h = record["projection"]
+    arc = info["passArc"]
+    trail = info["ballTrail"]
+    gold = bgr("#ffda79")
+    if h is not None and arc:
+        ends, progress, fade = arc
+        start, end = project(np.asarray(h), ends)
+        t = np.linspace(0., progress, 32)
+        curve = start + t[:, None]*(end-start)
+        curve[:, 1] -= np.sin(t*np.pi) * min(42*scale, np.linalg.norm(end-start)*.09)
+        faded = out.copy()
+        cv2.polylines(faded, [np.rint(curve).astype(np.int32)], False, (21, 31, 28),
+                      max(2, round(6*scale)), cv2.LINE_AA)
+        cv2.polylines(faded, [np.rint(curve).astype(np.int32)], False, gold,
+                      max(1, round(3*scale)), cv2.LINE_AA)
+        tip = tuple(np.rint(curve[-1]).astype(int))
+        cv2.circle(faded, tip, max(2, round(4*scale)), gold, -1, cv2.LINE_AA)
+        cv2.addWeighted(faded, fade*.90, out, 1-fade*.90, 0, dst=out)
+
+    if h is not None and trail:
+        points = np.rint(project(np.asarray(h), [pos for pos, _ in trail])).astype(np.int32)
+        padding = round(6*scale)
+        x0, y0 = np.maximum(0, points.min(axis=0)-padding)
+        x1, y1 = np.minimum(source.shape[1::-1], points.max(axis=0)+padding+1)
+        if x1 > x0 and y1 > y0:
+            mask = np.zeros((y1-y0, x1-x0), np.uint8)
+            path = points - (x0, y0)
+            for i, (a, b) in enumerate(zip(path, path[1:])):
+                strength = (1 - trail[i][1])**2
+                cv2.line(mask, a, b, round(230*strength),
+                         max(1, round(scale*(1+3*strength))), cv2.LINE_AA)
+            weight = mask[:, :, None]/255.
+            region = out[y0:y1, x0:x1]
+            region[:] = np.rint(region*(1-weight) + weight*(255, 249, 217))
+        if info["ballScreen"] is not None:
+            center = tuple(map(round, info["ballScreen"]))
+            cv2.circle(out, center, round(8*scale), (245, 251, 242), max(1, round(scale)), cv2.LINE_AA)
+
+    if spotlight.get("carrier") in players:
+        player, feet, color = players[spotlight["carrier"]]
+        opponent = players.get(spotlight.get("defender"))
+        if opponent is not None:
+            _, other, _ = opponent
+            cv2.line(out, feet, other, (26, 34, 31), max(3, round(scale*4)), cv2.LINE_AA)
+            cv2.line(out, feet, other, (230, 247, 235), max(1, round(scale*1.5)), cv2.LINE_AA)
+            mid = ((feet[0]+other[0])/2, (feet[1]+other[1])/2+11*scale)
+            broadcast_label(out, mid, f"{spotlight['distanceM']:.1f} m", color, scale=.46*scale, below=True)
+        speed = player.get("speedKmh")
+        label = "BALL CARRIER" if speed is None else f"BALL CARRIER  /  {speed:.1f} km/h"
+        broadcast_label(out, (feet[0], player["box"][1]-10*scale), label, color, scale=.59*scale)
+    return out if opacity >= 1 else cv2.addWeighted(out, opacity, source, 1-opacity, 0)
+
+
 class Presentation:
     def __init__(self, tracks, square=False, *, layout="dashboard", show_control=True, square_focus=()):
         self.tracks = tracks
@@ -219,7 +308,7 @@ class Presentation:
         self.layout = layout
         self.show_control = show_control
         self.square_focus = tuple(zip(*square_focus))
-        if layout == "footage":
+        if layout in ("footage", "broadcast"):
             return
         if square:
             self.video = (40, 128, 1000, 562)
@@ -272,10 +361,13 @@ class Presentation:
 
     def content(self, source, index, freeze=None, zoom=1.06):
         record = self.tracks["frames"][index]
-        if self.layout == "footage":
+        if self.layout in ("footage", "broadcast"):
             focus = .5
             if self.square and self.square_focus:
                 focus = np.interp(record["sourceFrame"]/self.tracks["fps"], *self.square_focus)
+            if self.layout == "broadcast":
+                t = np.clip((index/self.tracks["fps"]-.50)/1., 0, 1)
+                return fill_frame(draw_broadcast(source, record, t*t*(3-2*t)), self.width, self.height, focus)
             annotated = draw_annotations(source, record, freeze, self.tracks.get("referenceSize"),
                                          show_control=self.show_control, show_pitch_lines=False)
             return fill_frame(annotated, self.width, self.height, focus, zoom if freeze and not self.square else 1)

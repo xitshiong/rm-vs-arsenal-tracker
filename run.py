@@ -6,6 +6,7 @@ from pathlib import Path
 import cv2
 
 from pitch import pitch_lines
+from tactics import add_broadcast_tactics
 from track import arguments, crop_frame, cropped_size, make_tracks
 from visuals import COLORS, CONTROL, Presentation
 
@@ -83,7 +84,11 @@ def previews(capture, tracks, presentations, output):
 
 
 def render(clip, tracks, output, square=True, stills_only=False, *,
-           layout="dashboard", show_control=True, square_focus=()):
+           layout="dashboard", show_control=True, square_focus=(),
+           broadcast_ball=(), broadcast_possession_team=None):
+    if layout == "broadcast":
+        add_broadcast_tactics(tracks, broadcast_ball, broadcast_possession_team)
+        square = False
     if layout == "dashboard":
         create_viewer(tracks, output / "viewer.html", show_control=show_control)
     capture = cv2.VideoCapture(str(clip))
@@ -99,7 +104,23 @@ def render(clip, tracks, output, square=True, stills_only=False, *,
             size = [int(capture.get(i)) for i in (cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT)]
             cropped_size(size, crop)
         intro = previews(capture, tracks, presentations, output) if layout == "dashboard" else None
-        freeze = tracks.get("breakdown")
+        freeze = None if layout == "broadcast" else tracks.get("breakdown")
+        if layout == "broadcast":
+            first = min(len(tracks["frames"])-1, round(1.5*tracks["fps"]))
+            choices = range(first, len(tracks["frames"]))
+
+            def still_score(index):
+                record = tracks["frames"][index]
+                spotlight = record["broadcast"]["spotlight"] or {}
+                speed = any(p["id"] == spotlight.get("carrier") and p.get("speedKmh") is not None
+                            for p in record["people"])
+                return (speed, "distanceM" in spotlight, bool(record["broadcast"]["passArc"]),
+                        spotlight.get("distanceM", 0))
+
+            index = max(choices, key=still_score)
+            source = at_frame(capture, tracks["frames"][index]["sourceFrame"], crop)
+            if not cv2.imwrite(str(output / "frame-carrier.png"), presentations[0][0].content(source, index)):
+                raise RuntimeError("Could not write frame-carrier.png.")
         if freeze:
             index = freeze["index"]
             source = at_frame(capture, tracks["frames"][index]["sourceFrame"], crop)
@@ -139,5 +160,6 @@ if __name__ == "__main__":
                           args.weights or args.out / "yolo11n.pt", args.imgsz, args.threads))
     render(args.clip, tracks, args.out, square=not args.no_square, stills_only=args.stills_only,
            layout=args.layout or profile.get("layout", "dashboard"), show_control=profile.get("showControl", True),
-           square_focus=profile.get("squareFocus", ()))
+           square_focus=profile.get("squareFocus", ()), broadcast_ball=profile.get("broadcastBall", ()),
+           broadcast_possession_team=profile.get("broadcastPossessionTeam"))
     print(f"Wrote deliverables to {args.out.resolve()}", flush=True)
