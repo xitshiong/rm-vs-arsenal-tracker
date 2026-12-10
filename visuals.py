@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from textwrap import wrap
 
 import cv2
 import numpy as np
@@ -16,6 +17,7 @@ MUTED = "#a8bab7"
 ACCENT = "#ccf985"
 COLORS = {"arsenal": "#ff687b", "madrid": "#d9e3ff", "other": "#75d6e2",
           "unknown": "#9daaa7", "ball": "#ffe77a"}
+CONTROL = {"arsenal": "#ee4465", "madrid": "#7da3fe"}
 TEAMS = {"arsenal": "Arsenal", "madrid": "Real Madrid", "other": "Keeper / official",
          "unknown": "Unclassified", "ball": "Ball candidate"}
 
@@ -48,17 +50,85 @@ def round_xy(point):
     return tuple(round(float(v)) for v in point)
 
 
-def draw_annotations(frame, data):
+def draw_control(image, data, transform, opacity):
+    if not data.get("control"):
+        return
+    overlay = image.copy()
+    for cell in data["control"]:
+        points = np.asarray(transform(cell["polygon"]))
+        if np.all(np.isfinite(points)) and np.max(np.abs(points)) < 32767:
+            points = np.rint(points).astype(np.int32)
+            color = bgr(CONTROL[cell["team"]])
+            cv2.fillConvexPoly(overlay, points, color, cv2.LINE_AA)
+            cv2.polylines(overlay, [points], True, bgr(COLORS[cell["team"]]), 2, cv2.LINE_AA)
+    cv2.addWeighted(overlay, opacity, image, 1-opacity, 0, dst=image)
+
+
+def draw_lane(image, a, b, color, width):
+    a, b = np.asarray(a), np.asarray(b)
+    if not np.all(np.isfinite((a,b))) or np.max(np.abs((a,b))) > 32767:
+        return
+    length = np.linalg.norm(b-a)
+    if length < 2:
+        return
+    steps = max(1, int(length / (width*5)))
+    for i in range(steps):
+        start = a+(b-a)*(i/steps)
+        stop = a+(b-a)*((i+.65)/steps)
+        cv2.line(image, round_xy(start), round_xy(stop), (12,17,18), width+3, cv2.LINE_AA)
+        cv2.line(image, round_xy(start), round_xy(stop), color, width, cv2.LINE_AA)
+    cv2.circle(image, round_xy(b), width+3, color, 2, cv2.LINE_AA)
+
+
+def breakdown_arrows(image, freeze, reference_size):
+    size = np.array(image.shape[1::-1])
+    for arrow in freeze.get("arrows", []):
+        a, b = [round_xy(np.asarray(arrow[k])*size/reference_size) for k in ("from", "to")]
+        width = max(3, round(size[0]/320))
+        if arrow["kind"] == "lane":
+            draw_lane(image, a, b, bgr(COLORS["ball"]), width)
+        else:
+            cv2.arrowedLine(image, a, b, (14,20,21), width+4, cv2.LINE_AA, tipLength=.34)
+            cv2.arrowedLine(image, a, b, bgr(ACCENT), width, cv2.LINE_AA, tipLength=.34)
+
+
+def draw_annotations(frame, data, freeze=None, reference_size=None, zoom=1):
+    scale = frame.shape[1] / 1280
     out = frame.copy()
+    if freeze:
+        monochrome = cv2.cvtColor(cv2.cvtColor(out, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+        cv2.addWeighted(out, .46, monochrome, .54, -9, dst=out)
     if data["projection"] is not None:
         h = np.asarray(data["projection"])
+        draw_control(out, data, lambda points: project(h, points), .28 if freeze else .22)
         overlay = out.copy()
         for line in pitch_lines():
             points = project(h, line)
             if not np.all(np.isfinite(points)) or np.max(np.abs(points)) > 100_000:
                 continue
             cv2.polylines(overlay, [np.rint(points).astype(np.int32)], False, bgr(ACCENT), 2, cv2.LINE_AA)
-        cv2.addWeighted(overlay, .57, out, .43, 0, dst=out)
+        cv2.addWeighted(overlay, .48, out, .52, 0, dst=out)
+        if not freeze:
+            for player in data["people"]:
+                trail = player.get("trail", [])
+                if player["team"] in CONTROL and len(trail) >= 2 and (player.get("speedKmh") or 0) >= 4:
+                    path = project(h, trail)
+                    color = bgr(COLORS[player["team"]])
+                    if np.all(np.isfinite(path)) and np.max(np.abs(path)) < 32767:
+                        cv2.polylines(out, [np.rint(path).astype(np.int32)], False, color, max(2, round(scale*1.7)), cv2.LINE_AA)
+            for lane in data.get("lanes", []):
+                a, b = project(h, [lane["start"], lane["end"]])
+                draw_lane(out, a, b, bgr(COLORS["ball"]), max(2, round(scale*2)))
+    if freeze:
+        breakdown_arrows(out, freeze, reference_size)
+        height, width = out.shape[:2]
+        dx, dy = round(width*(1-1/zoom)/2), round(height*(1-1/zoom)/2)
+        return out[dy:height-dy, dx:width-dx]
+    speeds = set()
+    for team in CONTROL:
+        options = [p for p in data["people"] if p["team"] == team and (p.get("speedKmh") or 0) >= 4]
+        if options:
+            speeds.add(max(options, key=lambda p: p["speedKmh"])["id"])
     for player in data["people"]:
         x, y, u, v = map(round, player["box"])
         color = bgr(COLORS[player["team"]])
@@ -68,10 +138,14 @@ def draw_annotations(frame, data):
                 cv2.line(out, (a,b), endpoint, (21, 29, 31), 3, cv2.LINE_AA)
                 cv2.line(out, (a,b), endpoint, color, 1, cv2.LINE_AA)
         cv2.ellipse(out, ((x+u)//2,v), (max(5, (u-x)//2), 3), 0, 0, 360, color, 1, cv2.LINE_AA)
-        label = player["id"].split("-")[-1]
-        cy = max(14, y-2)
-        cv2.rectangle(out, (x,cy-14), (x+21,cy), (20, 28, 30), -1)
-        cv2.putText(out, label, (x+2,cy-3), cv2.FONT_HERSHEY_SIMPLEX, .345, color, 1, cv2.LINE_AA)
+        label = (f"{player['speedKmh']:.0f} km/h" if player["id"] in speeds else player["id"].split("-")[-1])
+        fontsize = (.49 if player["id"] in speeds else .39)*scale
+        thickness = max(1, round(scale))
+        (lw,lh), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, fontsize, thickness)
+        cy = max(lh+8, y-2)
+        lx = max(0, min(x, out.shape[1]-lw-9))
+        cv2.rectangle(out, (lx,cy-lh-7), (lx+lw+8,cy), (20,28,30), -1)
+        cv2.putText(out, label, (lx+4,cy-4), cv2.FONT_HERSHEY_SIMPLEX, fontsize, color, thickness, cv2.LINE_AA)
     if data["ball"]:
         center = round_xy(data["ball"]["screen"])
         cv2.circle(out, center, 8, (14, 22, 25), 3, cv2.LINE_AA)
@@ -79,7 +153,7 @@ def draw_annotations(frame, data):
     return out
 
 
-def draw_radar(data, previous, width, height):
+def draw_radar(data, width, height):
     out = np.full((height, width, 3), bgr("#112221"), np.uint8)
     scale = min((width-28)/105, (height-25)/68)
     x0, y0 = (width-105*scale)/2, (height-68*scale)/2
@@ -89,20 +163,18 @@ def draw_radar(data, previous, width, height):
 
     for x in range(0, 105, 15):
         cv2.rectangle(out, xy((x,0)), xy((x+15,68)), bgr("#172d29" if x//15%2 else "#1a332d"), -1)
+    draw_control(out, data, lambda points: [xy(p) for p in points], .53)
     for line in pitch_lines():
         cv2.polylines(out, [np.array([xy(p) for p in line])], False, bgr("#5c8071"), 1, cv2.LINE_AA)
-    sight = []
-    for frame in previous[::3]:
-        if frame["shot"] == data["shot"]:
-            sight.append({p["id"]: p["pitch"] for p in frame["people"] if p["pitch"] is not None})
+    for lane in data.get("lanes", []):
+        draw_lane(out, xy(lane["start"]), xy(lane["end"]), bgr(COLORS["ball"]), 1)
     for player in data["people"]:
         if player["pitch"] is None:
             continue
         color = bgr(COLORS[player["team"]])
-        ident = player["id"]
-        for a, b in zip(sight, sight[1:]):
-            if ident in a and ident in b:
-                cv2.line(out, xy(a[ident]), xy(b[ident]), tuple(int(v*.66) for v in color), 2, cv2.LINE_AA)
+        trail = player.get("trail", [])
+        if len(trail) > 1:
+            cv2.polylines(out, [np.array([xy(p) for p in trail])], False, color, 2, cv2.LINE_AA)
         location = xy(player["pitch"])
         cv2.circle(out, location, 6, bgr(BG), -1, cv2.LINE_AA)
         cv2.circle(out, location, 4, color, -1, cv2.LINE_AA)
@@ -159,11 +231,11 @@ class Presentation:
         for x,y,w,h in (self.radar_panel,self.legend):
             d.rounded_rectangle((x,y,x+w,y+h), radius=10, outline=LINE, fill=PANEL)
         x,y,w,h = self.radar_panel
-        text(d,(x+18,y+18),"02  /  TACTICAL RADAR",17,ACCENT,"mono")
+        text(d,(x+18,y+18),"02  /  LIVE SPACE CONTROL",17,ACCENT,"mono")
         if not self.square:
-            text(d,(x+18,y+51),"Ground-plane projection  ·  105 × 68 m",16,MUTED)
+            text(d,(x+18,y+51),"Closest tracked player  ·  visible area",16,MUTED)
         x,y,w,h = self.legend
-        text(d,(x+18,y+18),"03  /  TRACK KEY",17,ACCENT,"mono")
+        text(d,(x+18,y+18),"03  /  READING THE PLAY",17,ACCENT,"mono")
         for n,(key,title) in enumerate(TEAMS.items()):
             row = y+61+n*(35 if self.square else 44)
             d.ellipse((x+19,row+1,x+30,row+12),fill=COLORS[key])
@@ -172,23 +244,34 @@ class Presentation:
         d.line((x+18,separator,x+w-18,separator),fill=LINE,width=1)
         text(d,(x+18,separator+14),"YOLO11n  /  BYTETRACK",15 if self.square else 16,MUTED,"mono")
         if not self.square:
-            text(d,(x+18,separator+44),"Box ID = track, not player identity",16,MUTED)
-            text(d,(x+18,separator+69),"Green lines = projected pitch model",16,MUTED)
+            text(d,(x+18,separator+44),"Dashes = candidate passing lane",16,MUTED)
+            text(d,(x+18,separator+69),"Trails & km/h = estimated movement",16,MUTED)
         return to_bgr(im)
 
-    def content(self, source, index):
+    def content(self, source, index, freeze=None, zoom=1.06):
         record = self.tracks["frames"][index]
         out = self.base.copy()
-        blit(out, draw_annotations(source, record), self.video)
+        blit(out, draw_annotations(source, record, freeze, self.tracks.get("referenceSize"), zoom), self.video)
         rx,ry,rw,rh = self.radar
-        history = self.tracks["frames"][max(0,index-round(self.tracks["fps"]*1.25)):index]
-        out[ry:ry+rh,rx:rx+rw] = draw_radar(record, history, rw, rh)
+        out[ry:ry+rh,rx:rx+rw] = draw_radar(record, rw, rh)
+        if freeze:
+            x,y,w,h = self.legend
+            panel = Image.new("RGB", (w,h), "#212d25")
+            annotation = ImageDraw.Draw(panel)
+            text(annotation,(19,18),"TACTICAL FREEZE",16,ACCENT,"mono")
+            text(annotation,(19,64),freeze["title"],32 if self.square else 33,TEXT,"bold")
+            for i,row in enumerate(wrap(freeze["caption"], 34 if self.square else 29)):
+                text(annotation,(19,123+i*30),row,21 if self.square else 22,TEXT)
+            text(annotation,(19,h-67),"—  PLAYER MOVEMENT",16,ACCENT,"mono")
+            text(annotation,(19,h-39),"┄  PASSING LANE",16,COLORS["ball"],"mono")
+            out[y:y+h,x:x+w] = to_bgr(panel)
         footer_y = 1029 if self.square else 969
         footer = Image.new("RGB", (self.width, 1080-footer_y), BG)
         d = ImageDraw.Draw(footer)
         edge = 40 if self.square else 44
         shot = self.tracks["shots"][record["shot"]]
-        status = "CALIBRATED" if record["projection"] is not None else "RADAR PAUSED"
+        status = ("FREEZE FRAME" if freeze else "LIVE SPACE CONTROL" if record.get("control") else
+                  "CALIBRATED" if record["projection"] is not None else "RADAR PAUSED")
         if self.square:
             text(d,(edge,4),shot["title"],17,TEXT,"bold")
             text(d,(1040,4),status,14,ACCENT,"mono","rt")
@@ -223,7 +306,8 @@ class Presentation:
         text(d,(edge,300),"Real Madrid",92 if self.square else 131,TEXT,"bold")
         text(d,(edge,419 if self.square else 465),"vs Arsenal",92 if self.square else 131,TEXT,"bold")
         text(d,(edge,574 if self.square else 664),"AI Tactical Tracker",40 if self.square else 61,ACCENT,"bold")
-        text(d,(edge,652 if self.square else 751),"FROM BROADCAST FOOTAGE TO A TOP-DOWN PLAYBOOK",17 if self.square else 23,MUTED,"mono")
+        text(d,(edge,652 if self.square else 751),self.tracks.get("hook") or "FROM BROADCAST FOOTAGE TO A TOP-DOWN PLAYBOOK",
+             27 if self.square else 36,TEXT,"bold")
         d.line((edge,929,w-edge,929),fill="#536157",width=1)
         text(d,(edge,959),self.tracks["subtitle"],16 if self.square else 20,TEXT,"mono")
         return to_bgr(image)

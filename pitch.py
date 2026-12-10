@@ -35,9 +35,13 @@ def initial_projection(anchors, size, reference_size):
     anchors = np.asarray(anchors, dtype=np.float64)
     pixels = anchors[:, 2:] * (np.array(size) / reference_size)
     h, inliers = cv2.findHomography(anchors[:, :2], pixels, cv2.RANSAC, 4.5)
-    if h is None or int(inliers.sum()) < 4:
+    if h is None or np.linalg.matrix_rank(h) < 3:
         raise ValueError("Need at least four consistent, non-collinear pitch anchors.")
-    return h, int(inliers.sum())
+    errors = np.linalg.norm(project(h, anchors[:, :2]) - pixels, axis=1)
+    count = np.count_nonzero(errors <= 4.5)
+    if count < 4:
+        raise ValueError("Need at least four consistent, non-collinear pitch anchors.")
+    return h, count
 
 
 def grass_mask(frame):

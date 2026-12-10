@@ -1,29 +1,30 @@
 {
-  "subtitle": "UEFA CHAMPIONS LEAGUE  /  EMIRATES STADIUM",
-  "sourceUrl": "https://youtu.be/YQan8IbGZDI",
-  "sourceCredit": "FOOTAGE: MEISLINDSAY HIGHLIGHTS",
-  "kits": {"arsenal": "red", "madrid": "teal"},
+  "subtitle": "UEFA CHAMPIONS LEAGUE  /  QUARTER-FINAL  /  8 APR 2025",
+  "sourceUrl": "https://www.youtube.com/watch?v=rZKOrIiw_rg",
+  "sourceCredit": "FOOTAGE  /  ARSENAL OFFICIAL HIGHLIGHTS",
+  "hook": "How Arsenal opened the scoring lane",
+  "kits": {"arsenal": "red", "madrid": "gray"},
   "referenceSize": [1280, 720],
+  "breakdown": {
+    "sourceTime": 92.32,
+    "duration": 3.08,
+    "title": "THE LANE OPENS",
+    "caption": "Lewis-Skelly draws pressure. Merino finds the pocket.",
+    "arrows": [
+      {"kind": "lane", "from": [721, 438], "to": [1040, 320]},
+      {"kind": "run", "from": [991, 313], "to": [1040, 320]}
+    ]
+  },
   "shots": [
     {
-      "start": 269.9, "end": 274.166667, "reference": 272,
-      "title": "Arsenal switch the point of attack",
-      "anchors": [[105,24.84,402,50],[105,30.34,579,93],[105,37.66,838,158],[105,43.16,1047,211],[99.5,24.84,165,76],[99.5,43.16,799,249],[88.5,54.16,686,513]]
+      "start": 90.96, "end": 94.88, "reference": 91.92,
+      "title": "75′  /  MERINO MAKES IT THREE",
+      "anchors": [[0,0,1146,110],[16.5,54.16,540,518],[5.5,43.16,460,342],[0,43.16,280,314],[16.5,41.31,904,393]]
     },
     {
-      "start": 300.266667, "end": 305.5, "reference": 302,
-      "title": "Arsenal attack the near post",
-      "anchors": [[105,0,218,137],[105,13.84,530,216],[105,30.34,990,332],[105,37.66,1248,397],[99.5,24.84,590,315],[99.5,43.16,1214,489],[88.5,26.69,84,389],[88.5,41.31,551,553]]
-    },
-    {
-      "start": 360.633333, "end": 365.733333, "reference": 362,
-      "title": "Madrid crowd the six-yard box",
-      "anchors": [[0,24.84,920,298],[0,30.34,779,330],[0,37.66,566,381],[0,43.16,386,426],[5.5,43.16,599,459],[5.5,24.84,1105,319],[16.5,54.16,719,679]]
-    },
-    {
-      "start": 391.433333, "end": 397.266667, "reference": 394,
-      "title": "Shape at the midfield restart",
-      "anchors": [[52.5,0,761,42],[52.5,24.85,760,192],[52.5,34,759,271],[52.5,43.15,757,386],[43.35,34,358,278],[61.65,34,1185,270]]
+      "start": 95.52, "end": 97.68, "reference": 96.72,
+      "title": "REPLAY  /  FIRST-TIME FINISH",
+      "anchors": [[0,0,522,90],[16.5,13.84,984,171],[16.5,54.16,872,614],[5.5,43.16,377,413],[5.5,24.84,542,236],[0,43.16,122,405]]
     }
   ]
 }

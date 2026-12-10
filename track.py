@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from pitch import calibrate, grass_mask, initial_projection, on_pitch, project
+from tactics import add_tactics, breakdown_index
 
 
 WEIGHTS_URL = "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt"
@@ -148,6 +149,7 @@ def make_tracks(clip, profile, output, weights, imgsz=1280, threads=4):
             "pitchSize": [105, 68], "sourceSize": size, "fps": fps,
             "subtitle": profile["subtitle"], "sourceCredit": profile["sourceCredit"],
             "sourceUrl": profile.get("sourceUrl", ""), "shots": [], "frames": [],
+            "referenceSize": profile["referenceSize"],
         }
         for i, shot in enumerate(profile["shots"]):
             start, end, ref = (round(shot[k]*fps) for k in ("start", "end", "reference"))
@@ -171,6 +173,11 @@ def make_tracks(clip, profile, output, weights, imgsz=1280, threads=4):
             print(f"  {sum(len(f['people']) for f in observations)} person observations, {balls} ball frames", flush=True)
     finally:
         capture.release()
+    tracks["hook"] = profile.get("hook")
+    if breakdown := profile.get("breakdown"):
+        index = breakdown_index(tracks["frames"], fps, breakdown)
+        tracks["breakdown"] = dict(breakdown, index=index)
+    add_tactics(tracks)
     output.write_text(json.dumps(tracks, separators=(",", ":"), allow_nan=False))
     return tracks
 

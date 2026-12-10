@@ -7,7 +7,7 @@ import cv2
 
 from pitch import pitch_lines
 from track import arguments, make_tracks
-from visuals import COLORS, Presentation
+from visuals import COLORS, CONTROL, Presentation
 
 
 @contextmanager
@@ -43,6 +43,12 @@ def create_viewer(tracks, path):
     ]
     compact["lines"] = [[list(p) for p in line] for line in pitch_lines()]
     compact["colors"] = COLORS
+    compact["controlColors"] = CONTROL
+    compact["tactics"] = [
+        {"control": f.get("control", []), "lanes": f.get("lanes", []),
+         "motion": {p["id"]: [p.get("trail", []), p.get("speedKmh")] for p in f["people"] if p["pitch"] is not None}}
+        for f in tracks["frames"]
+    ]
     data = json.dumps(compact, separators=(",", ":"), allow_nan=False).replace("<", r"\u003c")
     path.write_text(Path(__file__).with_name("viewer.html").read_text().replace("__TRACK_DATA__", data))
 
@@ -84,6 +90,14 @@ def render(clip, tracks, output, square=True, stills_only=False):
         presentations.append((Presentation(tracks, square=True), output / "tactical-tracker-square.mp4"))
     try:
         intro = previews(capture, tracks, presentations, output)
+        freeze = tracks.get("breakdown")
+        if freeze:
+            index = freeze["index"]
+            source = at_frame(capture, tracks["frames"][index]["sourceFrame"])
+            for p, _ in presentations:
+                name = "frame-04-freeze-square.png" if p.square else "frame-04-freeze.png"
+                if not cv2.imwrite(str(output / name), p.content(source, index, freeze, zoom=1.075)):
+                    raise RuntimeError(f"Could not write {name}.")
         if stills_only:
             return
         with ExitStack() as stack:
@@ -91,12 +105,16 @@ def render(clip, tracks, output, square=True, stills_only=False):
             outputs = [(p, stack.enter_context(encoder(path, p.width, p.height, fps))) for p, path in presentations]
             for p, stream in outputs:
                 card = p.card(intro).tobytes()
-                for _ in range(round(2.4*fps)):
+                for _ in range(round((1.40 if freeze else 2.4)*fps)):
                     stream.write(card)
             for index, record in enumerate(tracks["frames"]):
                 frame = at_frame(capture, record["sourceFrame"])
                 for p, stream in outputs:
-                    stream.write(p.content(frame,index).tobytes())
+                    if freeze and index == freeze["index"]:
+                        hold = p.content(frame, index, freeze, zoom=1.075).tobytes()
+                        for _ in range(round(freeze["duration"]*fps)):
+                            stream.write(hold)
+                    stream.write(p.content(frame, index).tobytes())
     finally:
         capture.release()
 

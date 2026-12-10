@@ -8,6 +8,7 @@ import numpy as np
 
 from pitch import calibrate, initial_projection, project
 from run import create_viewer
+from tactics import add_tactics, breakdown_index, control_zones, passing_lanes
 from track import associate_ball, jersey
 
 
@@ -33,6 +34,11 @@ class PipelineTests(unittest.TestCase):
             image = cv2.cvtColor(np.full((40, 24, 3), hsv, dtype=np.uint8), cv2.COLOR_HSV2BGR)
             self.assertEqual(jersey(image, (0, 0, 24, 40), kits), label)
 
+    def test_calibration_rejects_collinear_pitch_anchors(self):
+        anchors = [[0, y, 25, y*5] for y in range(0, 50, 10)]
+        with self.assertRaisesRegex(ValueError, "non-collinear"):
+            initial_projection(anchors, [640, 420], [640, 420])
+
     def test_ball_association_preserves_missing_frames(self):
         records = [{"candidates": candidates, "projection": np.eye(3).tolist(), "ball": None}
                    for candidates in [[(.4, [8, 9])], [], [(.18, [14, 11]), (.68, [400, 300])]]]
@@ -55,6 +61,37 @@ class PipelineTests(unittest.TestCase):
         data = json.loads(payload)
         self.assertEqual(data["subtitle"], "</script>")
         self.assertEqual(data["frames"], [[0, True, [["01-01", "arsenal", 8, 9]], None]])
+
+    def test_control_cells_split_at_nearest_player_and_respect_camera_edges(self):
+        people = [{"team": "arsenal", "pitch": [15, 15]}, {"team": "madrid", "pitch": [45, 15]}]
+        h = np.array([[1, 0, -10], [0, 1, -5], [0, 0, 1]])
+        left, right = control_zones(people, h, [50, 30])
+        for cell, start, end in [(left, 10, 30), (right, 30, 59)]:
+            polygon = np.asarray(cell["polygon"])
+            np.testing.assert_allclose(polygon.min(axis=0), [start, 5])
+            np.testing.assert_allclose(polygon.max(axis=0), [end, 34])
+        self.assertEqual(control_zones(people, -h, [50, 30]), [left, right])
+
+    def test_passing_lane_requires_detected_carrier_and_clear_path(self):
+        people = [{"id": "a", "team": "arsenal", "pitch": [10, 10]},
+                  {"id": "b", "team": "arsenal", "pitch": [20, 10]},
+                  {"id": "c", "team": "madrid", "pitch": [15, 12]}]
+        self.assertEqual(passing_lanes(people, {"pitch": [10, 10]})[0]["receiver"], "b")
+        self.assertEqual(passing_lanes(people, None), [])
+        self.assertEqual(passing_lanes(people, {"pitch": [8, 5]}), [])
+        people[-1]["pitch"] = [15, 10]
+        self.assertEqual(passing_lanes(people, {"pitch": [10, 10]}), [])
+
+    def test_motion_uses_track_history_without_crossing_cuts(self):
+        frames = [{"shot": i//10, "sourceFrame": 100+i, "projection": None, "ball": None,
+                   "people": [{"id": "1", "team": "arsenal", "pitch": [i*.4, 0]}]} for i in range(14)]
+        add_tactics({"fps": 10, "frames": frames, "sourceSize": [100, 100]})
+        self.assertEqual(frames[9]["people"][0]["speedKmh"], 14.4)
+        self.assertEqual(frames[10]["people"][0]["trail"], [[4, 0]])
+        self.assertIsNone(frames[10]["people"][0]["speedKmh"])
+        self.assertEqual(breakdown_index(frames, 10, {"sourceTime": 11.2}), 12)
+        with self.assertRaisesRegex(ValueError, "within a selected shot"):
+            breakdown_index(frames, 10, {"sourceTime": 15})
 
 
 if __name__ == "__main__":

@@ -39,6 +39,8 @@ input{accent-color:var(--accent)}input[type=range]{flex:1;min-width:135px}.time{
       <label><input type="checkbox" id="others" checked>Other people</label>
       <label><input type="checkbox" id="ball" checked><span style="color:#ffe77a">Ball candidates</span></label>
       <label><input type="checkbox" id="trails" checked>Trails</label>
+      <label><input type="checkbox" id="control" checked>Space control</label>
+      <label><input type="checkbox" id="lanes" checked>Passing lanes</label>
     </div>
     <nav id="chapters" class="chapters" aria-label="Shot selection"></nav>
   </section>
@@ -86,33 +88,46 @@ function dot(u,v,r,color) {
 }
 function draw() {
   const [shot, fitted, people, ball] = data.frames[index];
+  const {control, lanes, motion} = data.tactics[index];
   const tracks = people.filter(([id,team]) => byId(team === 'arsenal' || team === 'madrid' ? team : 'others').checked);
   ctx.clearRect(0,0,cv.width,cv.height);
   for(let i=0;i<7;i++) {
     ctx.fillStyle = i%2 ? '#182d29' : '#1c342e';
     ctx.fillRect(x(i*15), y(0), 15*scale+.3, fh*scale);
   }
-  data.lines.forEach(line => path(line,'#577b70',1.3));
-  if (byId('trails').checked && fitted) {
-    const latest = new Map(tracks.map(([id,team,u,v]) => [id,[team,u,v]]));
-    ctx.globalAlpha = .46;
-    const history = Math.floor(data.fps*1.25);
-    for(let i=index-1; i>=Math.max(0,index-history); i-=3) {
-      const [s, valid, players] = data.frames[i];
-      if (s !== shot || !valid) break;
-      const seen = new Set();
-      for(const [id,team,u,v] of players) {
-        if (!latest.has(id)) continue;
-        const [,su,sv] = latest.get(id);
-        path([[u,v],[su,sv]],data.colors[team],2.2);
-        latest.set(id,[team,u,v]); seen.add(id);
-      }
-      for(const id of latest.keys()) if (!seen.has(id)) latest.delete(id);
+  if (byId('control').checked) {
+    ctx.globalAlpha = .48;
+    for (const {team, polygon} of control) {
+      if (!byId(team).checked) continue;
+      ctx.beginPath();
+      polygon.forEach(([u,v], i) => i ? ctx.lineTo(x(u),y(v)) : ctx.moveTo(x(u),y(v)));
+      ctx.closePath();
+      ctx.fillStyle = data.controlColors[team];
+      ctx.fill();
+      ctx.strokeStyle = data.colors[team];
+      ctx.lineWidth = 1;
+      ctx.stroke();
     }
     ctx.globalAlpha = 1;
   }
+  data.lines.forEach(line => path(line,'#577b70',1.3));
+  if (byId('lanes').checked) {
+    const visible = new Set(tracks.map(([id]) => id));
+    ctx.setLineDash([7,5]);
+    for (const {carrier, receiver, start, end} of lanes) {
+      if (visible.has(carrier) && visible.has(receiver)) path([start,end],data.colors.ball,2.3);
+    }
+    ctx.setLineDash([]);
+  }
   for(const [id,team,u,v] of tracks) {
+    const [trail, speed] = motion[id];
+    if (byId('trails').checked && trail.length > 1) path(trail,data.colors[team],2.2);
     dot(u,v,6.4,data.colors[team]);
+    if (byId('trails').checked && speed >= 4) {
+      ctx.font = '11px monospace';
+      ctx.fillStyle = data.colors[team];
+      ctx.fillText(Math.round(speed) + ' km/h', x(u)+8, y(v)-6);
+    }
   }
   if(ball && byId('ball').checked && ball[0]>=0 && ball[0]<=fw && ball[1]>=0 && ball[1]<=fh) {
     dot(ball[0],ball[1],5,data.colors.ball);
