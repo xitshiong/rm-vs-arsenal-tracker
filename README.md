@@ -60,7 +60,7 @@ The supplied Loom example is configured in `loom-profile.json`. Save the origina
 python run.py --clip outputs/loom/loom.mp4 --profile loom-profile.json --out outputs/loom
 ```
 
-The example keeps the wide buildup and Madrid's opening goal at **00:03.65–00:12.74**, with a freeze at **00:08.00** before the pass into the box. The crop removes the YouTube player UI, not the scoreboard or network marks baked into the source footage.
+The example keeps the wide buildup and Madrid's opening goal at **00:03.65–00:12.74**, with a freeze at **00:08.00** before the pass into the box. The crop removes the YouTube player UI. The Loom profile defaults to the `footage` layout: full-bleed video and on-field annotations without a title card, panels, or footer. Set `squareFocus` to a sorted list of `[source seconds, horizontal fraction]` keyframes to pan the square crop; without keyframes, it centers the crop. The profile's `showControl: false` hides Voronoi fills. Use `--layout dashboard` to restore the panels and keep the cleaner player-and-trail radar, or `--layout footage` with another profile for a full-bleed export.
 
 ## Suggested LinkedIn caption
 

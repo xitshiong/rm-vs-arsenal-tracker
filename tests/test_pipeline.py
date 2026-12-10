@@ -10,9 +10,39 @@ from pitch import calibrate, initial_projection, project
 from run import at_frame, create_viewer
 from tactics import add_tactics, breakdown_index, control_zones, passing_lanes
 from track import associate_ball, cropped_size, jersey
+from visuals import Presentation, draw_annotations, draw_radar
 
 
 class PipelineTests(unittest.TestCase):
+    def test_footage_layout_fills_square_and_follows_focus(self):
+        source = np.empty((120, 240, 3), np.uint8)
+        source[:, :120] = (50, 100, 150)
+        source[:, 120:] = (150, 100, 50)
+        record = {"sourceFrame": 0, "people": [], "ball": None, "projection": None}
+        tracks = {"fps": 25, "frames": [record, dict(record, sourceFrame=25)]}
+        presentation = Presentation(tracks, square=True, layout="footage", show_control=False,
+                                    square_focus=[[0, .25], [1, .75]])
+        for index, color in enumerate(((50, 100, 150), (150, 100, 50))):
+            frame = presentation.content(source, index)
+            self.assertEqual(frame.shape, (1080, 1080, 3))
+            self.assertTrue(np.all(frame == color))
+
+    def test_no_control_keeps_broadcast_lanes_and_simplifies_radar(self):
+        source = np.zeros((200, 240, 3), np.uint8)
+        player = {"id": "1-1", "team": "arsenal", "box": [8, 10, 16, 25],
+                  "pitch": [12, 25], "trail": [[6, 25], [12, 25]], "speedKmh": 8}
+        clean = {"projection": np.eye(3).tolist(), "people": [player], "ball": None}
+        lane = {"start": [18, 22], "end": [50, 45]}
+        overlays = dict(clean, lanes=[lane], control=[{"team": "arsenal", "polygon": [[0, 0], [55, 0], [0, 55]]}])
+        no_control = draw_annotations(source, overlays, show_control=False)
+        np.testing.assert_array_equal(no_control, draw_annotations(source, dict(clean, lanes=[lane]), show_control=False))
+        self.assertFalse(np.array_equal(no_control, draw_annotations(source, clean, show_control=False)))
+        self.assertFalse(np.array_equal(no_control, draw_annotations(source, overlays)))
+        np.testing.assert_array_equal(draw_radar(clean, 200, 120, show_control=False),
+                                      draw_radar(overlays, 200, 120, show_control=False))
+        self.assertFalse(np.array_equal(draw_radar(clean, 200, 120, show_control=False),
+                                        draw_radar(dict(clean, people=[]), 200, 120, show_control=False)))
+
     def test_profile_crop_bounds_and_render_coordinates(self):
         frame = np.arange(6*8*3, dtype=np.uint8).reshape(6, 8, 3)
 

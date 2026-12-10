@@ -4,6 +4,9 @@
   "sourceCredit": "FOOTAGE  /  beIN SPORTS VIA SUPPLIED LOOM",
   "hook": "How Madrid opened the scoring",
   "kits": {"arsenal": "red", "madrid": "teal"},
+  "layout": "footage",
+  "showControl": false,
+  "squareFocus": [[3.65, 0.42], [6.0, 0.41], [8.0, 0.467], [9.4, 0.53], [12.74, 0.45]],
   "crop": [0, 164, 2940, 1504],
   "referenceSize": [1470, 752],
   "breakdown": {

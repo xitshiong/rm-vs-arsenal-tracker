@@ -34,7 +34,7 @@ def encoder(path, width, height, fps):
     intermediate.replace(path)
 
 
-def create_viewer(tracks, path):
+def create_viewer(tracks, path, *, show_control=True):
     compact = {k: tracks[k] for k in ("fps", "shots", "subtitle", "sourceCredit", "sourceUrl", "pitchSize")}
     compact["frames"] = [
         [f["shot"], f["projection"] is not None,
@@ -44,6 +44,7 @@ def create_viewer(tracks, path):
     compact["lines"] = [[list(p) for p in line] for line in pitch_lines()]
     compact["colors"] = COLORS
     compact["controlColors"] = CONTROL
+    compact["showControl"] = show_control
     compact["tactics"] = [
         {"control": f.get("control", []), "lanes": f.get("lanes", []),
          "motion": {p["id"]: [p.get("trail", []), p.get("speedKmh")] for p in f["people"] if p["pitch"] is not None}}
@@ -81,20 +82,23 @@ def previews(capture, tracks, presentations, output):
     return intro
 
 
-def render(clip, tracks, output, square=True, stills_only=False):
-    create_viewer(tracks, output / "viewer.html")
+def render(clip, tracks, output, square=True, stills_only=False, *,
+           layout="dashboard", show_control=True, square_focus=()):
+    if layout == "dashboard":
+        create_viewer(tracks, output / "viewer.html", show_control=show_control)
     capture = cv2.VideoCapture(str(clip))
     if not capture.isOpened():
         raise ValueError(f"Cannot open clip: {clip}")
-    presentations = [(Presentation(tracks), output / "tactical-tracker.mp4")]
+    options = dict(layout=layout, show_control=show_control, square_focus=square_focus)
+    presentations = [(Presentation(tracks, **options), output / "tactical-tracker.mp4")]
     if square:
-        presentations.append((Presentation(tracks, square=True), output / "tactical-tracker-square.mp4"))
+        presentations.append((Presentation(tracks, square=True, **options), output / "tactical-tracker-square.mp4"))
     try:
         crop = tracks.get("crop")
         if crop is not None:
             size = [int(capture.get(i)) for i in (cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT)]
             cropped_size(size, crop)
-        intro = previews(capture, tracks, presentations, output)
+        intro = previews(capture, tracks, presentations, output) if layout == "dashboard" else None
         freeze = tracks.get("breakdown")
         if freeze:
             index = freeze["index"]
@@ -108,10 +112,11 @@ def render(clip, tracks, output, square=True, stills_only=False):
         with ExitStack() as stack:
             fps = tracks["fps"]
             outputs = [(p, stack.enter_context(encoder(path, p.width, p.height, fps))) for p, path in presentations]
-            for p, stream in outputs:
-                card = p.card(intro).tobytes()
-                for _ in range(round((1.40 if freeze else 2.4)*fps)):
-                    stream.write(card)
+            if intro is not None:
+                for p, stream in outputs:
+                    card = p.card(intro).tobytes()
+                    for _ in range(round((1.40 if freeze else 2.4)*fps)):
+                        stream.write(card)
             for index, record in enumerate(tracks["frames"]):
                 frame = at_frame(capture, record["sourceFrame"], crop)
                 for p, stream in outputs:
@@ -128,8 +133,11 @@ if __name__ == "__main__":
     args = arguments(with_render=True)
     args.out.mkdir(parents=True, exist_ok=True)
     dataset = args.out / "tracks.json"
+    profile = json.loads(args.profile.read_text())
     tracks = (json.loads(dataset.read_text()) if args.reuse_tracks else
-              make_tracks(args.clip, json.loads(args.profile.read_text()), dataset,
+              make_tracks(args.clip, profile, dataset,
                           args.weights or args.out / "yolo11n.pt", args.imgsz, args.threads))
-    render(args.clip, tracks, args.out, square=not args.no_square, stills_only=args.stills_only)
+    render(args.clip, tracks, args.out, square=not args.no_square, stills_only=args.stills_only,
+           layout=args.layout or profile.get("layout", "dashboard"), show_control=profile.get("showControl", True),
+           square_focus=profile.get("squareFocus", ()))
     print(f"Wrote deliverables to {args.out.resolve()}", flush=True)

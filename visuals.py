@@ -92,7 +92,8 @@ def breakdown_arrows(image, freeze, reference_size):
             cv2.arrowedLine(image, a, b, bgr(ACCENT), width, cv2.LINE_AA, tipLength=.34)
 
 
-def draw_annotations(frame, data, freeze=None, reference_size=None, zoom=1):
+def draw_annotations(frame, data, freeze=None, reference_size=None, zoom=1, *,
+                     show_control=True, show_pitch_lines=True):
     scale = frame.shape[1] / 1280
     out = frame.copy()
     if freeze:
@@ -100,14 +101,16 @@ def draw_annotations(frame, data, freeze=None, reference_size=None, zoom=1):
         cv2.addWeighted(out, .46, monochrome, .54, -9, dst=out)
     if data["projection"] is not None:
         h = np.asarray(data["projection"])
-        draw_control(out, data, lambda points: project(h, points), .28 if freeze else .22)
-        overlay = out.copy()
-        for line in pitch_lines():
-            points = project(h, line)
-            if not np.all(np.isfinite(points)) or np.max(np.abs(points)) > 100_000:
-                continue
-            cv2.polylines(overlay, [np.rint(points).astype(np.int32)], False, bgr(ACCENT), 2, cv2.LINE_AA)
-        cv2.addWeighted(overlay, .48, out, .52, 0, dst=out)
+        if show_control:
+            draw_control(out, data, lambda points: project(h, points), .28 if freeze else .22)
+        if show_pitch_lines:
+            overlay = out.copy()
+            for line in pitch_lines():
+                points = project(h, line)
+                if not np.all(np.isfinite(points)) or np.max(np.abs(points)) > 100_000:
+                    continue
+                cv2.polylines(overlay, [np.rint(points).astype(np.int32)], False, bgr(ACCENT), 2, cv2.LINE_AA)
+            cv2.addWeighted(overlay, .48, out, .52, 0, dst=out)
         if not freeze:
             for player in data["people"]:
                 trail = player.get("trail", [])
@@ -153,7 +156,7 @@ def draw_annotations(frame, data, freeze=None, reference_size=None, zoom=1):
     return out
 
 
-def draw_radar(data, width, height):
+def draw_radar(data, width, height, *, show_control=True):
     out = np.full((height, width, 3), bgr("#112221"), np.uint8)
     scale = min((width-28)/105, (height-25)/68)
     x0, y0 = (width-105*scale)/2, (height-68*scale)/2
@@ -163,11 +166,13 @@ def draw_radar(data, width, height):
 
     for x in range(0, 105, 15):
         cv2.rectangle(out, xy((x,0)), xy((x+15,68)), bgr("#172d29" if x//15%2 else "#1a332d"), -1)
-    draw_control(out, data, lambda points: [xy(p) for p in points], .53)
+    if show_control:
+        draw_control(out, data, lambda points: [xy(p) for p in points], .53)
     for line in pitch_lines():
         cv2.polylines(out, [np.array([xy(p) for p in line])], False, bgr("#5c8071"), 1, cv2.LINE_AA)
-    for lane in data.get("lanes", []):
-        draw_lane(out, xy(lane["start"]), xy(lane["end"]), bgr(COLORS["ball"]), 1)
+    if show_control:
+        for lane in data.get("lanes", []):
+            draw_lane(out, xy(lane["start"]), xy(lane["end"]), bgr(COLORS["ball"]), 1)
     for player in data["people"]:
         if player["pitch"] is None:
             continue
@@ -178,7 +183,7 @@ def draw_radar(data, width, height):
         location = xy(player["pitch"])
         cv2.circle(out, location, 6, bgr(BG), -1, cv2.LINE_AA)
         cv2.circle(out, location, 4, color, -1, cv2.LINE_AA)
-    if data["ball"]:
+    if show_control and data["ball"]:
         point = data["ball"]["pitch"]
         if 0 <= point[0] <= 105 and 0 <= point[1] <= 68:
             cv2.circle(out, xy(point), 4, bgr(COLORS["ball"]), -1, cv2.LINE_AA)
@@ -195,12 +200,27 @@ def blit(canvas, content, box):
     canvas[y:y+rh, x:x+rw] = cv2.resize(content, (rw, rh), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
 
 
+def fill_frame(image, width, height, focus=.5, zoom=1):
+    ih, iw = image.shape[:2]
+    scale = max(width/iw, height/ih)*zoom
+    w, h = round(width/scale), round(height/scale)
+    x = max(0, min(iw-w, round(iw*focus-w/2)))
+    y = (ih-h)//2
+    return cv2.resize(image[y:y+h, x:x+w], (width, height),
+                      interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+
+
 class Presentation:
-    def __init__(self, tracks, square=False):
+    def __init__(self, tracks, square=False, *, layout="dashboard", show_control=True, square_focus=()):
         self.tracks = tracks
         self.square = square
         self.width = 1080 if square else 1920
         self.height = 1080
+        self.layout = layout
+        self.show_control = show_control
+        self.square_focus = tuple(zip(*square_focus))
+        if layout == "footage":
+            return
         if square:
             self.video = (40, 128, 1000, 562)
             self.radar_panel = (40, 720, 520, 297)
@@ -231,9 +251,11 @@ class Presentation:
         for x,y,w,h in (self.radar_panel,self.legend):
             d.rounded_rectangle((x,y,x+w,y+h), radius=10, outline=LINE, fill=PANEL)
         x,y,w,h = self.radar_panel
-        text(d,(x+18,y+18),"02  /  LIVE SPACE CONTROL",17,ACCENT,"mono")
+        title = "LIVE SPACE CONTROL" if self.show_control else "TACTICAL RADAR"
+        text(d,(x+18,y+18),f"02  /  {title}",17,ACCENT,"mono")
         if not self.square:
-            text(d,(x+18,y+51),"Closest tracked player  ·  visible area",16,MUTED)
+            hint = "Closest tracked player  ·  visible area" if self.show_control else "Tracked players  ·  movement trails"
+            text(d,(x+18,y+51),hint,16,MUTED)
         x,y,w,h = self.legend
         text(d,(x+18,y+18),"03  /  READING THE PLAY",17,ACCENT,"mono")
         for n,(key,title) in enumerate(TEAMS.items()):
@@ -250,10 +272,18 @@ class Presentation:
 
     def content(self, source, index, freeze=None, zoom=1.06):
         record = self.tracks["frames"][index]
+        if self.layout == "footage":
+            focus = .5
+            if self.square and self.square_focus:
+                focus = np.interp(record["sourceFrame"]/self.tracks["fps"], *self.square_focus)
+            annotated = draw_annotations(source, record, freeze, self.tracks.get("referenceSize"),
+                                         show_control=self.show_control, show_pitch_lines=False)
+            return fill_frame(annotated, self.width, self.height, focus, zoom if freeze and not self.square else 1)
         out = self.base.copy()
-        blit(out, draw_annotations(source, record, freeze, self.tracks.get("referenceSize"), zoom), self.video)
+        blit(out, draw_annotations(source, record, freeze, self.tracks.get("referenceSize"), zoom,
+                                   show_control=self.show_control), self.video)
         rx,ry,rw,rh = self.radar
-        out[ry:ry+rh,rx:rx+rw] = draw_radar(record, rw, rh)
+        out[ry:ry+rh,rx:rx+rw] = draw_radar(record, rw, rh, show_control=self.show_control)
         if freeze:
             x,y,w,h = self.legend
             panel = Image.new("RGB", (w,h), "#212d25")
@@ -270,7 +300,7 @@ class Presentation:
         d = ImageDraw.Draw(footer)
         edge = 40 if self.square else 44
         shot = self.tracks["shots"][record["shot"]]
-        status = ("FREEZE FRAME" if freeze else "LIVE SPACE CONTROL" if record.get("control") else
+        status = ("FREEZE FRAME" if freeze else "LIVE SPACE CONTROL" if self.show_control and record.get("control") else
                   "CALIBRATED" if record["projection"] is not None else "RADAR PAUSED")
         if self.square:
             text(d,(edge,4),shot["title"],17,TEXT,"bold")
