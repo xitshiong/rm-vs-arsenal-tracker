@@ -14,11 +14,28 @@ from passing_analysis import add_passing_analysis, cover_shadow, lane_clear, pas
 from pitch import calibrate, initial_projection, project
 from run import at_frame, create_viewer, render
 from tactics import add_broadcast_tactics, add_tactics, breakdown_index, control_zones, passing_lanes
-from track import associate_ball, cropped_size, jersey
+from track import associate_ball, cropped_size, jersey, process_shot
 from visuals import Presentation, draw_annotations, draw_formation, draw_radar
 
 
 class PipelineTests(unittest.TestCase):
+    def test_showcase_retains_raw_confidence_and_tracker_assignment(self):
+        from ultralytics.engine.results import Boxes
+
+        frame = np.full((100, 160, 3), (35, 140, 55), dtype=np.uint8)
+        frame[:24] = 0
+        boxes = Boxes(np.array([[7, 1, 19, 16, .99, 0], [90, 26, 110, 68, .86, 0],
+                                [65, 60, 71, 66, .28, 32]], dtype=np.float32), frame.shape[:2])
+        raw = []
+        model = lambda *args, **kwargs: [type("Result", (), {"boxes": boxes})()]
+        records = process_shot(model, [frame], [None], 0, {"arsenal": "red", "madrid": "teal"}, 1280,
+                               last_detections=raw)
+        track, = records[0]["people"]
+        self.assertEqual([d[3] for d in raw], [None, track["id"], None])
+        self.assertEqual([d[2] for d in raw], ["person", "person", "ball"])
+        self.assertEqual(raw[1][0], [90, 26, 110, 68])
+        self.assertAlmostEqual(raw[1][1], .86)
+
     def test_cover_shadow_blocks_passes_behind_defender(self):
         origin, defender = np.array([10., 30.]), np.array([14., 30.])
         shadow = cover_shadow(origin, defender)

@@ -77,7 +77,7 @@ def associate_ball(frames):
         }
 
 
-def process_shot(model, frames, matrices, shot_index, kits, imgsz):
+def process_shot(model, frames, matrices, shot_index, kits, imgsz, *, last_detections=None):
     import torch
     import ultralytics
     from ultralytics.trackers.byte_tracker import BYTETracker
@@ -87,7 +87,7 @@ def process_shot(model, frames, matrices, shot_index, kits, imgsz):
     tracker = BYTETracker(IterableSimpleNamespace(**YAML.load(cfg)))
     votes = {}
     result = []
-    for frame, projection in zip(frames, matrices):
+    for index, (frame, projection) in enumerate(zip(frames, matrices)):
         ground = np.linalg.inv(projection) if projection is not None else None
         mask = grass_mask(frame)
         with torch.inference_mode():
@@ -100,8 +100,10 @@ def process_shot(model, frames, matrices, shot_index, kits, imgsz):
                         (ground is None or on_pitch(project(ground, [feet])[0], 2)))
         tracks = tracker.update(people[np.array(keep, dtype=bool)])
         observations = []
-        for x, y, u, v, raw_id, score, _, _ in tracks:
+        track_ids = {}
+        for x, y, u, v, raw_id, score, _, detection_index in tracks:
             ident = f"{shot_index + 1:02d}-{int(raw_id):02d}"
+            track_ids[int(detection_index)] = ident
             label = jersey(frame, (x, y, u, v), kits)
             counts = votes.setdefault(ident, {})
             counts[label] = counts.get(label, 0) + (float(score) if label != "unknown" else .1)
@@ -117,6 +119,14 @@ def process_shot(model, frames, matrices, shot_index, kits, imgsz):
             "people": observations, "ball": None,
             "candidates": ball_detections(boxes[boxes.cls == 32], ground, mask),
         })
+        if last_detections is not None and index == len(matrices)-1:
+            tracked = iter(track_ids.get(i) for i in range(sum(keep)))
+            last_detections.extend(
+                (row[:4].tolist(), float(row[4]), "person", next(tracked) if retained else None)
+                for row, retained in zip(people.data, keep)
+            )
+            last_detections.extend((row[:4].tolist(), float(row[4]), "ball", None)
+                                   for row in boxes[boxes.cls == 32].data)
     for frame in result:
         for player in frame["people"]:
             counts = votes[player["id"]]

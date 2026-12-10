@@ -68,6 +68,15 @@ The optional `broadcastFormation` setting names the defending `team` (`arsenal` 
 
 Set `showPassingAnalysis: true` inside `broadcastFormation` to show up to two pressing defenders’ cover shadows and up to two open teammate options. An open lane clears the displayed shadows and stays more than 1.5 m from tracked defenders. The pass callout counts only visible defenders whose depth at release was between the pass endpoints, and only for a pass moving toward their goal. Crossing a drawn line in the other direction is called a cutback, not a goalward line break. These are geometric estimates, not official event data.
 
+To export the four-stage pass-release showcase once tracking is complete:
+
+```sh
+python showcase.py --clip outputs/loom/loom.mp4 --profile loom-profile.json \
+  --tracks outputs/loom-broadcast-tactics/tracks.json --weights outputs/loom-broadcast-tactics/yolo11n.pt
+```
+
+Use the same weights and `--imgsz` as the tracking run. The script replays YOLO and ByteTrack through the inferred release frame to recover raw boxes and their actual tracker assignments, then writes `outputs/showcase/pipeline-2x2.png` and a 1080 px mobile preview.
+
 `--layout footage` restores the older full-bleed tracking annotations and freeze, or use `--layout dashboard` for the panels and radar. Set `squareFocus` to `[source seconds, horizontal fraction]` keyframes to pan the square crop in footage mode. The Loom profile's `showControl: false` hides Voronoi fills in either older layout.
 
 ## Suggested LinkedIn caption
