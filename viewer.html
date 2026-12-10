@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Real Madrid vs Arsenal — AI Tactical Tracker</title>
+<style>
+:root{color-scheme:dark;--bg:#0d1518;--panel:#142124;--border:#2a3b3d;--text:#f0f5ee;--muted:#a8bab7;--accent:#ccf985}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:1120px;margin:auto;padding:clamp(18px,4vw,48px)}.eyebrow,.meta,.status{font:600 .78rem/1.5 ui-monospace,monospace;letter-spacing:.12em;color:var(--accent)}
+h1{font-size:clamp(2.1rem,5vw,4.5rem);line-height:1.02;letter-spacing:-.055em;margin:12px 0 16px}
+.sub,.note,.time{color:var(--muted)}.sub{margin:0 0 26px}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:clamp(12px,2.6vw,24px)}
+header{display:flex;justify-content:space-between;gap:14px;align-items:center;margin-bottom:13px;flex-wrap:wrap}h2{font-size:1.18rem;margin:0}.status{border:1px solid var(--border);border-radius:999px;padding:5px 10px}
+canvas{display:block;width:100%;height:auto;max-height:65vh;object-fit:contain;background:#112221;border-radius:10px}
+.transport,.filters,.chapters{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:16px}
+button{font:inherit;border:1px solid var(--border);background:#1b2e2c;color:var(--text);padding:6px 12px;border-radius:8px;cursor:pointer}button:hover,button:focus-visible,button[aria-current=true]{border-color:var(--accent)}
+#play{background:var(--accent);color:#152614;font-weight:750;width:79px}
+input{accent-color:var(--accent)}input[type=range]{flex:1;min-width:135px}.time{font-variant-numeric:tabular-nums}label{display:flex;gap:5px;align-items:center}
+.note{font-size:.875rem;margin:20px 0 0}a{color:var(--accent)}output{font:600 .8rem ui-monospace,monospace}
+</style>
+</head>
+<body>
+<main>
+  <div class="eyebrow">TOUCHLINE / MATCH LAB</div>
+  <h1>Real Madrid vs Arsenal</h1>
+  <p class="sub"><strong>AI Tactical Tracker</strong> · <span id="subtitle"></span></p>
+  <section class="panel" aria-label="Interactive tactical radar">
+    <header><h2 id="shot"></h2><span class="status" id="status"></span></header>
+    <canvas id="pitch" width="900" height="590" aria-label="Player positions on a 105 by 68 metre pitch"></canvas>
+    <div class="transport">
+      <button type="button" id="play">Play</button>
+      <input id="seek" type="range" min="0" value="0" aria-label="Seek excerpt">
+      <output for="seek" class="time" id="time"></output>
+    </div>
+    <div class="filters" aria-label="Map layers">
+      <label><input type="checkbox" id="arsenal" checked><span style="color:#ff687b">Arsenal</span></label>
+      <label><input type="checkbox" id="madrid" checked><span style="color:#d9e3ff">Real Madrid</span></label>
+      <label><input type="checkbox" id="others" checked>Other people</label>
+      <label><input type="checkbox" id="ball" checked><span style="color:#ffe77a">Ball candidates</span></label>
+      <label><input type="checkbox" id="trails" checked>Trails</label>
+    </div>
+    <nav id="chapters" class="chapters" aria-label="Shot selection"></nav>
+  </section>
+  <p class="note">Only visible, detected people are plotted. Track IDs are not player identities. Positions are approximate, especially near frame edges and when the ball is airborne. <span id="source"></span></p>
+</main>
+<script id="track-data" type="application/json">__TRACK_DATA__</script>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const data = JSON.parse(byId('track-data').textContent);
+const [fw, fh] = data.pitchSize;
+const cv = byId('pitch'), ctx = cv.getContext('2d'), scrub = byId('seek'), play = byId('play');
+const scale = Math.min((cv.width-40)/fw, (cv.height-40)/fh);
+const ox = (cv.width-fw*scale)/2, oy = (cv.height-fh*scale)/2;
+const x = u => u*scale+ox, y = v => v*scale+oy;
+let index = 0, playback = null, startTime = 0, startIndex = 0;
+byId('subtitle').textContent = data.subtitle;
+const source = byId('source');
+source.textContent = 'Source: ' + data.sourceCredit;
+try {
+  const url = new URL(data.sourceUrl);
+  if (url.protocol === 'https:' || url.protocol === 'http:') {
+    const link = document.createElement('a');
+    link.href = url.href;
+    link.textContent = data.sourceCredit;
+    source.replaceChildren('Source: ', link);
+  }
+} catch (error) { if (!(error instanceof TypeError)) throw error; }
+scrub.max = data.frames.length-1;
+const buttons = data.shots.map((shot, i) => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.textContent = String(i+1).padStart(2,'0') + ' · ' + shot.title;
+  b.onclick = () => { pause(); index = shot.first; draw(); };
+  byId('chapters').append(b);
+  return b;
+});
+function path(points, color, width) {
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.beginPath();
+  points.forEach(([u,v], i) => i ? ctx.lineTo(x(u),y(v)) : ctx.moveTo(x(u),y(v)));
+  ctx.stroke();
+}
+function dot(u,v,r,color) {
+  ctx.beginPath(); ctx.arc(x(u),y(v),r,0,2*Math.PI);
+  ctx.fillStyle = color; ctx.fill(); ctx.strokeStyle = '#0f191c'; ctx.lineWidth = 2; ctx.stroke();
+}
+function draw() {
+  const [shot, fitted, people, ball] = data.frames[index];
+  const tracks = people.filter(([id,team]) => byId(team === 'arsenal' || team === 'madrid' ? team : 'others').checked);
+  ctx.clearRect(0,0,cv.width,cv.height);
+  for(let i=0;i<7;i++) {
+    ctx.fillStyle = i%2 ? '#182d29' : '#1c342e';
+    ctx.fillRect(x(i*15), y(0), 15*scale+.3, fh*scale);
+  }
+  data.lines.forEach(line => path(line,'#577b70',1.3));
+  if (byId('trails').checked && fitted) {
+    const latest = new Map(tracks.map(([id,team,u,v]) => [id,[team,u,v]]));
+    ctx.globalAlpha = .46;
+    const history = Math.floor(data.fps*1.25);
+    for(let i=index-1; i>=Math.max(0,index-history); i-=3) {
+      const [s, valid, players] = data.frames[i];
+      if (s !== shot || !valid) break;
+      const seen = new Set();
+      for(const [id,team,u,v] of players) {
+        if (!latest.has(id)) continue;
+        const [,su,sv] = latest.get(id);
+        path([[u,v],[su,sv]],data.colors[team],2.2);
+        latest.set(id,[team,u,v]); seen.add(id);
+      }
+      for(const id of latest.keys()) if (!seen.has(id)) latest.delete(id);
+    }
+    ctx.globalAlpha = 1;
+  }
+  for(const [id,team,u,v] of tracks) {
+    dot(u,v,6.4,data.colors[team]);
+  }
+  if(ball && byId('ball').checked && ball[0]>=0 && ball[0]<=fw && ball[1]>=0 && ball[1]<=fh) {
+    dot(ball[0],ball[1],5,data.colors.ball);
+  }
+  scrub.value = index;
+  byId('time').textContent = (index/data.fps).toFixed(2) + ' s / ' + (data.frames.length/data.fps).toFixed(2) + ' s';
+  byId('shot').textContent = data.shots[shot].title;
+  byId('status').textContent = fitted ? tracks.length + ' VISIBLE TRACKS' : 'RADAR UNAVAILABLE';
+  buttons.forEach((b,i) => b.setAttribute('aria-current',String(i===shot)));
+}
+function pause() {
+  if (playback !== null) cancelAnimationFrame(playback);
+  playback = null; play.textContent = 'Play';
+}
+function tick(now) {
+  index = Math.min(data.frames.length-1,startIndex+Math.floor((now-startTime)*data.fps/1000));
+  draw();
+  if(index < data.frames.length-1) playback = requestAnimationFrame(tick); else pause();
+}
+play.onclick = () => {
+  if (playback !== null) return pause();
+  if (index === data.frames.length-1) index = 0;
+  startIndex = index; startTime = performance.now(); play.textContent = 'Pause';
+  playback = requestAnimationFrame(tick);
+};
+scrub.oninput = () => { pause(); index = Number(scrub.value); draw(); };
+document.querySelectorAll('input[type=checkbox]').forEach(check => check.onchange = draw);
+draw();
+</script>
+</body>
+</html>

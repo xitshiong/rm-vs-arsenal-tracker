@@ -1,0 +1,5 @@
+ultralytics==8.4.231
+lap>=0.5,<1
+Pillow>=10,<13
+numpy>=1.24,<3
+opencv-python>=4.8,<6

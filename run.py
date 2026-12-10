@@ -1,0 +1,112 @@
+import json
+import subprocess
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+
+import cv2
+
+from pitch import pitch_lines
+from track import arguments, make_tracks
+from visuals import COLORS, Presentation
+
+
+@contextmanager
+def encoder(path, width, height, fps):
+    command = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo",
+        "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-r", str(fps),
+        "-i", "-", "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+        "-threads", "3", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path),
+    ]
+    intermediate = path.with_name(f"{path.stem}.partial.mp4")
+    command[-1] = str(intermediate)
+    with subprocess.Popen(command, stdin=subprocess.PIPE) as process:
+        try:
+            yield process.stdin
+            process.stdin.close()
+            if process.wait() != 0:
+                raise RuntimeError(f"FFmpeg failed writing {path}.")
+        except BaseException:
+            process.terminate()
+            process.wait()
+            intermediate.unlink(missing_ok=True)
+            raise
+    intermediate.replace(path)
+
+
+def create_viewer(tracks, path):
+    compact = {k: tracks[k] for k in ("fps", "shots", "subtitle", "sourceCredit", "sourceUrl", "pitchSize")}
+    compact["frames"] = [
+        [f["shot"], f["projection"] is not None,
+         [[p["id"], p["team"], *p["pitch"]] for p in f["people"] if p["pitch"] is not None],
+         f["ball"]["pitch"] if f["ball"] else None] for f in tracks["frames"]
+    ]
+    compact["lines"] = [[list(p) for p in line] for line in pitch_lines()]
+    compact["colors"] = COLORS
+    data = json.dumps(compact, separators=(",", ":"), allow_nan=False).replace("<", r"\u003c")
+    path.write_text(Path(__file__).with_name("viewer.html").read_text().replace("__TRACK_DATA__", data))
+
+
+def at_frame(capture, index):
+    if round(capture.get(cv2.CAP_PROP_POS_FRAMES)) != index:
+        capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+    ok, frame = capture.read()
+    if not ok:
+        raise ValueError(f"Could not decode source frame {index}.")
+    return frame
+
+
+def previews(capture, tracks, presentations, output):
+    wide = presentations[0][0]
+    count = len(tracks["frames"])
+    targets = []
+    for fraction in (.13, .74):
+        center = min(count-1, round(count*fraction))
+        radius = min(round(tracks["fps"]*.8), max(0, (count-1)//6))
+        targets.append(max(range(max(0,center-radius), min(count,center+radius+1)),
+                           key=lambda i: (tracks["frames"][i]["projection"] is not None,
+                                          len(tracks["frames"][i]["people"]) - abs(center-i)*.17)))
+    intro = at_frame(capture, tracks["frames"][targets[0]]["sourceFrame"])
+    cv2.imwrite(str(output / "frame-01-title.png"), wide.card(intro))
+    for n, index in enumerate(targets, 2):
+        source = at_frame(capture, tracks["frames"][index]["sourceFrame"])
+        cv2.imwrite(str(output / f"frame-{n:02d}-tracker.png"), wide.content(source, index))
+    return intro
+
+
+def render(clip, tracks, output, square=True, stills_only=False):
+    create_viewer(tracks, output / "viewer.html")
+    capture = cv2.VideoCapture(str(clip))
+    if not capture.isOpened():
+        raise ValueError(f"Cannot open clip: {clip}")
+    presentations = [(Presentation(tracks), output / "tactical-tracker.mp4")]
+    if square:
+        presentations.append((Presentation(tracks, square=True), output / "tactical-tracker-square.mp4"))
+    try:
+        intro = previews(capture, tracks, presentations, output)
+        if stills_only:
+            return
+        with ExitStack() as stack:
+            fps = tracks["fps"]
+            outputs = [(p, stack.enter_context(encoder(path, p.width, p.height, fps))) for p, path in presentations]
+            for p, stream in outputs:
+                card = p.card(intro).tobytes()
+                for _ in range(round(2.4*fps)):
+                    stream.write(card)
+            for index, record in enumerate(tracks["frames"]):
+                frame = at_frame(capture, record["sourceFrame"])
+                for p, stream in outputs:
+                    stream.write(p.content(frame,index).tobytes())
+    finally:
+        capture.release()
+
+
+if __name__ == "__main__":
+    args = arguments(with_render=True)
+    args.out.mkdir(parents=True, exist_ok=True)
+    dataset = args.out / "tracks.json"
+    tracks = (json.loads(dataset.read_text()) if args.reuse_tracks else
+              make_tracks(args.clip, json.loads(args.profile.read_text()), dataset,
+                          args.weights or args.out / "yolo11n.pt", args.imgsz, args.threads))
+    render(args.clip, tracks, args.out, square=not args.no_square, stills_only=args.stills_only)
+    print(f"Wrote deliverables to {args.out.resolve()}", flush=True)

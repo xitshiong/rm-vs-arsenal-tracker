@@ -1,0 +1,29 @@
+{
+  "subtitle": "UEFA CHAMPIONS LEAGUE  /  EMIRATES STADIUM",
+  "sourceUrl": "https://youtu.be/YQan8IbGZDI",
+  "sourceCredit": "FOOTAGE: MEISLINDSAY HIGHLIGHTS",
+  "kits": {"arsenal": "red", "madrid": "teal"},
+  "referenceSize": [1280, 720],
+  "shots": [
+    {
+      "start": 269.9, "end": 274.166667, "reference": 272,
+      "title": "Arsenal switch the point of attack",
+      "anchors": [[105,24.84,402,50],[105,30.34,579,93],[105,37.66,838,158],[105,43.16,1047,211],[99.5,24.84,165,76],[99.5,43.16,799,249],[88.5,54.16,686,513]]
+    },
+    {
+      "start": 300.266667, "end": 305.5, "reference": 302,
+      "title": "Arsenal attack the near post",
+      "anchors": [[105,0,218,137],[105,13.84,530,216],[105,30.34,990,332],[105,37.66,1248,397],[99.5,24.84,590,315],[99.5,43.16,1214,489],[88.5,26.69,84,389],[88.5,41.31,551,553]]
+    },
+    {
+      "start": 360.633333, "end": 365.733333, "reference": 362,
+      "title": "Madrid crowd the six-yard box",
+      "anchors": [[0,24.84,920,298],[0,30.34,779,330],[0,37.66,566,381],[0,43.16,386,426],[5.5,43.16,599,459],[5.5,24.84,1105,319],[16.5,54.16,719,679]]
+    },
+    {
+      "start": 391.433333, "end": 397.266667, "reference": 394,
+      "title": "Shape at the midfield restart",
+      "anchors": [[52.5,0,761,42],[52.5,24.85,760,192],[52.5,34,759,271],[52.5,43.15,757,386],[43.35,34,358,278],[61.65,34,1185,270]]
+    }
+  ]
+}
