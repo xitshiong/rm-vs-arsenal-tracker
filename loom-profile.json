@@ -1,0 +1,26 @@
+{
+  "subtitle": "CHAMPIONS LEAGUE  /  OPENING GOAL",
+  "sourceUrl": "https://www.loom.com/share/23fa56b3f0ad4242b3463df299ebd115",
+  "sourceCredit": "FOOTAGE  /  beIN SPORTS VIA SUPPLIED LOOM",
+  "hook": "How Madrid opened the scoring",
+  "kits": {"arsenal": "red", "madrid": "teal"},
+  "crop": [0, 164, 2940, 1504],
+  "referenceSize": [1470, 752],
+  "breakdown": {
+    "sourceTime": 8.0,
+    "duration": 3.08,
+    "title": "THE PASS INSIDE",
+    "caption": "Madrid draws pressure wide, then finds a runner inside the box.",
+    "arrows": [
+      {"kind": "lane", "from": [375, 461], "to": [969, 379]},
+      {"kind": "run", "from": [1025, 378], "to": [969, 379]}
+    ]
+  },
+  "shots": [
+    {
+      "start": 3.65, "end": 12.74, "reference": 8.0,
+      "title": "2′  /  MADRID OPENS THE SCORING",
+      "anchors": [[0,54.16,330,360],[16.5,54.16,947,496],[0,43.16,680,282],[5.5,24.84,1318,202]]
+    }
+  ]
+}

@@ -6,7 +6,7 @@ from pathlib import Path
 import cv2
 
 from pitch import pitch_lines
-from track import arguments, make_tracks
+from track import arguments, crop_frame, cropped_size, make_tracks
 from visuals import COLORS, CONTROL, Presentation
 
 
@@ -53,13 +53,13 @@ def create_viewer(tracks, path):
     path.write_text(Path(__file__).with_name("viewer.html").read_text().replace("__TRACK_DATA__", data))
 
 
-def at_frame(capture, index):
+def at_frame(capture, index, crop=None):
     if round(capture.get(cv2.CAP_PROP_POS_FRAMES)) != index:
         capture.set(cv2.CAP_PROP_POS_FRAMES, index)
     ok, frame = capture.read()
     if not ok:
         raise ValueError(f"Could not decode source frame {index}.")
-    return frame
+    return crop_frame(frame, crop)
 
 
 def previews(capture, tracks, presentations, output):
@@ -72,10 +72,11 @@ def previews(capture, tracks, presentations, output):
         targets.append(max(range(max(0,center-radius), min(count,center+radius+1)),
                            key=lambda i: (tracks["frames"][i]["projection"] is not None,
                                           len(tracks["frames"][i]["people"]) - abs(center-i)*.17)))
-    intro = at_frame(capture, tracks["frames"][targets[0]]["sourceFrame"])
+    crop = tracks.get("crop")
+    intro = at_frame(capture, tracks["frames"][targets[0]]["sourceFrame"], crop)
     cv2.imwrite(str(output / "frame-01-title.png"), wide.card(intro))
     for n, index in enumerate(targets, 2):
-        source = at_frame(capture, tracks["frames"][index]["sourceFrame"])
+        source = at_frame(capture, tracks["frames"][index]["sourceFrame"], crop)
         cv2.imwrite(str(output / f"frame-{n:02d}-tracker.png"), wide.content(source, index))
     return intro
 
@@ -89,11 +90,15 @@ def render(clip, tracks, output, square=True, stills_only=False):
     if square:
         presentations.append((Presentation(tracks, square=True), output / "tactical-tracker-square.mp4"))
     try:
+        crop = tracks.get("crop")
+        if crop is not None:
+            size = [int(capture.get(i)) for i in (cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT)]
+            cropped_size(size, crop)
         intro = previews(capture, tracks, presentations, output)
         freeze = tracks.get("breakdown")
         if freeze:
             index = freeze["index"]
-            source = at_frame(capture, tracks["frames"][index]["sourceFrame"])
+            source = at_frame(capture, tracks["frames"][index]["sourceFrame"], crop)
             for p, _ in presentations:
                 name = "frame-04-freeze-square.png" if p.square else "frame-04-freeze.png"
                 if not cv2.imwrite(str(output / name), p.content(source, index, freeze, zoom=1.075)):
@@ -108,7 +113,7 @@ def render(clip, tracks, output, square=True, stills_only=False):
                 for _ in range(round((1.40 if freeze else 2.4)*fps)):
                     stream.write(card)
             for index, record in enumerate(tracks["frames"]):
-                frame = at_frame(capture, record["sourceFrame"])
+                frame = at_frame(capture, record["sourceFrame"], crop)
                 for p, stream in outputs:
                     if freeze and index == freeze["index"]:
                         hold = p.content(frame, index, freeze, zoom=1.075).tobytes()

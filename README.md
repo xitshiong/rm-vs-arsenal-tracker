@@ -52,6 +52,16 @@ For each selected landmark, enter `[pitch_x_m, pitch_y_m, pixel_x, pixel_y]`. Us
 
 The `hook` and `breakdown` are optional. To add a freeze, specify `sourceTime` inside a selected shot, the hold `duration` in seconds, a short `title` and `caption`, and any `lane` or `run` arrows in `referenceSize` pixel coordinates.
 
+For a screen recording, add a `crop` of `[x, y, width, height]` in the **original** video pixels, measured from the top left. The crop is applied before detection, calibration, and rendering, including with `--reuse-tracks`. Measure `referenceSize`, anchors, and freeze arrows in the **cropped** view; shot times stay relative to the original source.
+
+The supplied Loom example is configured in `loom-profile.json`. Save the original recording at `outputs/loom/loom.mp4`, then run:
+
+```sh
+python run.py --clip outputs/loom/loom.mp4 --profile loom-profile.json --out outputs/loom
+```
+
+The example keeps the wide buildup and Madrid's opening goal at **00:03.65–00:12.74**, with a freeze at **00:08.00** before the pass into the box. The crop removes the YouTube player UI, not the scoreboard or network marks baked into the source footage.
+
 ## Suggested LinkedIn caption
 
 > The pass before Merino made it 3–0: Lewis-Skelly draws pressure, Merino finds the pocket, and one touch does the rest. I built a tracker to show what the broadcast angle hides—who's closest to each patch of turf, how players move, and which passing lanes open. It runs on the broadcast alone: YOLO, ByteTrack and a pitch homography, not official tracking data. What goal should I map next?

@@ -7,12 +7,30 @@ import cv2
 import numpy as np
 
 from pitch import calibrate, initial_projection, project
-from run import create_viewer
+from run import at_frame, create_viewer
 from tactics import add_tactics, breakdown_index, control_zones, passing_lanes
-from track import associate_ball, jersey
+from track import associate_ball, cropped_size, jersey
 
 
 class PipelineTests(unittest.TestCase):
+    def test_profile_crop_bounds_and_render_coordinates(self):
+        frame = np.arange(6*8*3, dtype=np.uint8).reshape(6, 8, 3)
+
+        class Capture:
+            def get(self, prop):
+                return 0
+
+            def read(self):
+                return True, frame
+
+        crop = [2, 1, 3, 4]
+        self.assertEqual(cropped_size([8, 6], crop), [3, 4])
+        np.testing.assert_array_equal(at_frame(Capture(), 0, crop), frame[1:5, 2:5])
+        np.testing.assert_array_equal(at_frame(Capture(), 0), frame)
+        for invalid in ([-1, 0, 3, 4], [2, 1, 8, 4], [2, 1, 0, 4], [0, 0, 5.5, 4]):
+            with self.assertRaisesRegex(ValueError, "Crop"):
+                cropped_size([8, 6], invalid)
+
     def test_seeded_calibration_recovers_camera_pan_both_directions(self):
         anchors = [[0, 0, 70, 80], [105, 0, 540, 85], [105, 68, 610, 390],
                    [0, 68, 20, 390], [52.5, 0, 305, 82.5]]

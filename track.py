@@ -125,6 +125,24 @@ def process_shot(model, frames, matrices, shot_index, kits, imgsz):
     return result
 
 
+def cropped_size(size, crop):
+    if crop is None:
+        return size
+    if not isinstance(crop, list) or len(crop) != 4 or any(type(n) is not int for n in crop):
+        raise ValueError("Crop must be [x, y, width, height] in source pixels.")
+    x, y, width, height = crop
+    if x < 0 or y < 0 or width <= 0 or height <= 0 or x+width > size[0] or y+height > size[1]:
+        raise ValueError("Crop must be inside the source frame.")
+    return [width, height]
+
+
+def crop_frame(frame, crop):
+    if crop is None:
+        return frame
+    x, y, width, height = crop
+    return frame[y:y+height, x:x+width]
+
+
 def make_tracks(clip, profile, output, weights, imgsz=1280, threads=4):
     import torch
     from ultralytics import YOLO
@@ -145,12 +163,16 @@ def make_tracks(clip, profile, output, weights, imgsz=1280, threads=4):
         size = [int(capture.get(i)) for i in [cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT]]
         if not fps or not all(size):
             raise ValueError(f"Cannot determine video size and frame rate: {clip}")
+        crop = profile.get("crop")
+        size = cropped_size(size, crop)
         tracks = {
             "pitchSize": [105, 68], "sourceSize": size, "fps": fps,
             "subtitle": profile["subtitle"], "sourceCredit": profile["sourceCredit"],
             "sourceUrl": profile.get("sourceUrl", ""), "shots": [], "frames": [],
             "referenceSize": profile["referenceSize"],
         }
+        if crop is not None:
+            tracks["crop"] = crop
         for i, shot in enumerate(profile["shots"]):
             start, end, ref = (round(shot[k]*fps) for k in ("start", "end", "reference"))
             if not 0 <= start <= ref < end:
@@ -161,7 +183,7 @@ def make_tracks(clip, profile, output, weights, imgsz=1280, threads=4):
                 ok, frame = capture.read()
                 if not ok:
                     raise ValueError(f"Shot {i+1} extends past the end of {clip}.")
-                frames.append(frame)
+                frames.append(crop_frame(frame, crop) if crop is None else crop_frame(frame, crop).copy())
             h, anchors = initial_projection(shot["anchors"], size, profile["referenceSize"])
             matrices = calibrate(frames, ref-start, h)
             good = sum(m is not None for m in matrices)
