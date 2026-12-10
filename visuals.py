@@ -210,20 +210,33 @@ def fill_frame(image, width, height, focus=.5, zoom=1):
                       interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
 
 
-def broadcast_label(image, anchor, label, color, *, scale, below=False):
+def broadcast_label(image, anchor, label, color, *, scale, below=False, occupied=None):
     face = cv2.FONT_HERSHEY_DUPLEX
     weight = max(1, round(scale*2))
     (w, h), descent = cv2.getTextSize(label, face, scale, weight)
     pad = round(scale*12)
     x, y = map(round, anchor)
-    left = max(2, min(image.shape[1]-w-2*pad-2, x-w//2-pad))
-    top = max(2, min(image.shape[0]-h-descent-2*pad-2, y if below else y-h-descent-2*pad))
+    width, height = w+2*pad, h+descent+2*pad
+    inset = max(2, (image.shape[1]-round(image.shape[0]*16/9))//2+8)
+    sign = 1 if below else -1
+    for dx, dy in ((0, 0), (0, sign*height), (0, -sign*height),
+                   (-width//2, sign*height), (width//2, sign*height), (0, 2*sign*height)):
+        left = max(inset, min(image.shape[1]-width-inset, x+dx-width//2))
+        top = max(2, min(image.shape[0]-height-2, y+dy-(0 if below else height)))
+        box = (left, top, left+width, top+height)
+        if occupied is None or not any(left < r+4 and l < box[2]+4 and top < b+4 and t < box[3]+4
+                                       for l, t, r, b in occupied):
+            break
+    else:
+        return
+    if occupied is not None:
+        occupied.append(box)
     cv2.rectangle(image, (left, top), (left+w+2*pad, top+h+descent+2*pad), (24, 32, 29), -1)
     cv2.line(image, (left, top), (left, top+h+descent+2*pad), color, weight+1, cv2.LINE_AA)
     cv2.putText(image, label, (left+pad, top+pad+h), face, scale, (246, 251, 248), weight, cv2.LINE_AA)
 
 
-def draw_formation(image, glow_layer, formation, scale):
+def draw_formation(image, glow_layer, formation, scale, occupied=None):
     matrix, alpha = formation["projection"], formation["alpha"]
     back = bgr("#ff8495")
     mid = bgr("#ffd0d4")
@@ -245,10 +258,10 @@ def draw_formation(image, glow_layer, formation, scale):
         cv2.polylines(overlay, [path], False, color, max(1, round(weight*scale)), cv2.LINE_AA)
     far_end = pixels(formation["back"][:1])[0]
     broadcast_label(overlay, (far_end[0]+24*scale, far_end[1]-9*scale),
-                    f"BACK WIDTH  {formation['widthM']:.0f} m", back, scale=.48*scale)
+                    f"BACK WIDTH  {formation['widthM']:.0f} m", back, scale=.48*scale, occupied=occupied)
     gap_at = pixels([formation["gapAt"]])[0]
     broadcast_label(overlay, (gap_at[0]+32*scale, gap_at[1]+5*scale),
-                    f"{formation['gapM']:.1f} m GAP", mid, scale=.45*scale, below=True)
+                    f"{formation['gapM']:.1f} m GAP", mid, scale=.45*scale, below=True, occupied=occupied)
     if formation["highlight"] is not None:
         a, b = pixels(formation["highlight"])
         glow = overlay.copy()
@@ -259,17 +272,53 @@ def draw_formation(image, glow_layer, formation, scale):
     cv2.addWeighted(overlay, alpha*.88, image, 1-alpha*.88, 0, dst=image)
 
 
-def draw_broadcast(source, record, opacity):
-    if opacity <= 0:
-        return source
+def draw_passing_options(image, projection, analysis, scale):
+    for polygon, alpha in analysis["shadows"]:
+        points = np.rint(project(projection, polygon)).astype(np.int32)
+        layer = image.copy()
+        cv2.fillPoly(layer, [points], bgr("#f68695"), cv2.LINE_AA)
+        cv2.polylines(layer, [points], True, bgr("#ffc5cb"), max(1, round(scale)), cv2.LINE_AA)
+        cv2.addWeighted(layer, .22*alpha, image, 1-.22*alpha, 0, dst=image)
+    for segment, alpha in analysis["lanes"]:
+        a, b = np.rint(project(projection, segment)).astype(np.int32)
+        layer = image.copy()
+        cv2.line(layer, a, b, (37, 64, 49), max(2, round(3*scale)), cv2.LINE_AA)
+        cv2.line(layer, a, b, bgr("#8dffda"), max(1, round(1.5*scale)), cv2.LINE_AA)
+        cv2.addWeighted(layer, .65*alpha, image, 1-.65*alpha, 0, dst=image)
+
+
+def draw_packing(image, projection, packing, scale, occupied):
+    start, end = project(projection, packing["ends"])
+    anchor = (start+end)*.5 + (0, 25*scale)
+    lines = len(packing["lines"])
+    players = packing["players"]
+    if packing["towardGoal"] and lines:
+        heading = f"PASS BREAKS {lines} LINE{'S' if lines != 1 else ''}"
+    elif lines and not packing["towardGoal"]:
+        heading = "CUTBACK ACROSS BACK LINE" if packing["lines"] == ["back"] else "CUTBACK"
+    else:
+        heading = "PASS PACKING"
+    layer = image.copy()
+    broadcast_label(layer, anchor, f"{heading}  /  {players} PLAYER{'S' if players != 1 else ''} BYPASSED",
+                    bgr("#ffda79"), scale=.61*scale, below=True, occupied=occupied)
+    alpha = packing["alpha"]
+    cv2.addWeighted(layer, alpha, image, 1-alpha, 0, dst=image)
+
+
+def draw_broadcast(source, record):
     out = source.copy()
     info = record["broadcast"]
     spotlight = info["spotlight"] or {}
     players = {}
     scale = source.shape[0] / 1080
     glow = np.zeros_like(source)
+    occupied = []
+    h = np.asarray(record["projection"]) if record["projection"] is not None else None
+    analysis = info.get("passingAnalysis")
+    if h is not None and analysis:
+        draw_passing_options(out, h, analysis, scale)
     if "formation" in info:
-        draw_formation(out, glow, info["formation"], scale)
+        draw_formation(out, glow, info["formation"], scale, occupied)
     for ident, ring in info["rings"].items():
         feet = tuple(map(round, ring["center"]))
         width = max(round(9*scale), round(ring["height"]*.21))
@@ -292,13 +341,12 @@ def draw_broadcast(source, record, opacity):
         players[ident] = (ring, feet, color)
     cv2.addWeighted(out, 1, cv2.GaussianBlur(glow, (0, 0), max(1., 3*scale)), .65, 0, dst=out)
 
-    h = record["projection"]
     arc = info["passArc"]
     trail = info["ballTrail"]
     gold = bgr("#ffda79")
     if h is not None and arc:
         ends, progress, fade = arc
-        start, end = project(np.asarray(h), ends)
+        start, end = project(h, ends)
         t = np.linspace(0., progress, 32)
         curve = start + t[:, None]*(end-start)
         curve[:, 1] -= np.sin(t*np.pi) * min(42*scale, np.linalg.norm(end-start)*.09)
@@ -312,7 +360,7 @@ def draw_broadcast(source, record, opacity):
         cv2.addWeighted(faded, fade*.90, out, 1-fade*.90, 0, dst=out)
 
     if h is not None and trail:
-        points = np.rint(project(np.asarray(h), [pos for pos, _ in trail])).astype(np.int32)
+        points = np.rint(project(h, [pos for pos, _ in trail])).astype(np.int32)
         padding = round(6*scale)
         x0, y0 = np.maximum(0, points.min(axis=0)-padding)
         x1, y1 = np.minimum(source.shape[1::-1], points.max(axis=0)+padding+1)
@@ -338,11 +386,15 @@ def draw_broadcast(source, record, opacity):
             cv2.line(out, feet, other, (26, 34, 31), max(3, round(scale*4)), cv2.LINE_AA)
             cv2.line(out, feet, other, (230, 247, 235), max(1, round(scale*1.5)), cv2.LINE_AA)
             mid = ((feet[0]+other[0])/2, (feet[1]+other[1])/2+11*scale)
-            broadcast_label(out, mid, f"{spotlight['distanceM']:.1f} m", color, scale=.46*scale, below=True)
+            broadcast_label(out, mid, f"{spotlight['distanceM']:.1f} m", color, scale=.46*scale,
+                            below=True, occupied=occupied)
         speed = player.get("speedKmh")
         label = "BALL CARRIER" if speed is None else f"BALL CARRIER  /  {speed:.1f} km/h"
-        broadcast_label(out, (feet[0], feet[1]-player["height"]-10*scale), label, color, scale=.59*scale)
-    return out if opacity >= 1 else cv2.addWeighted(out, opacity, source, 1-opacity, 0)
+        broadcast_label(out, (feet[0], feet[1]-player["height"]-10*scale), label, color,
+                        scale=.59*scale, occupied=occupied)
+    if h is not None and analysis and analysis["packing"]:
+        draw_packing(out, h, analysis["packing"], scale, occupied)
+    return out
 
 
 class Presentation:
@@ -412,8 +464,7 @@ class Presentation:
             if self.square and self.square_focus:
                 focus = np.interp(record["sourceFrame"]/self.tracks["fps"], *self.square_focus)
             if self.layout == "broadcast":
-                t = np.clip((index/self.tracks["fps"]-.50)/1., 0, 1)
-                return fill_frame(draw_broadcast(source, record, t*t*(3-2*t)), self.width, self.height, focus)
+                return fill_frame(draw_broadcast(source, record), self.width, self.height, focus)
             annotated = draw_annotations(source, record, freeze, self.tracks.get("referenceSize"),
                                          show_control=self.show_control, show_pitch_lines=False)
             return fill_frame(annotated, self.width, self.height, focus, zoom if freeze and not self.square else 1)

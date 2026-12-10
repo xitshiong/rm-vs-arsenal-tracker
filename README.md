@@ -57,14 +57,16 @@ For a screen recording, add a `crop` of `[x, y, width, height]` in the **origina
 The supplied Loom example is configured in `loom-profile.json`. Save the original recording at `outputs/loom/loom.mp4`, then run:
 
 ```sh
-python run.py --clip outputs/loom/loom.mp4 --profile loom-profile.json --out outputs/loom-broadcast-formation
+python run.py --clip outputs/loom/loom.mp4 --profile loom-profile.json --out outputs/loom-broadcast-tactics
 ```
 
-The Loom crop removes the YouTube player UI. The default `broadcast` layout exports one full-bleed 1920×1080 MP4 and `frame-carrier.png` from the uninterrupted wide buildup and Madrid goal (**00:03.65–00:12.74**). It fades in the overlays at the start without changing playback: team-colored foot rings, a single carrier tag and speed, the distance to the nearest opposing track, a fading ball trail, and a pass arc. This layout requires consecutive frames from one shot and ignores freeze metadata.
+The Loom crop removes the YouTube player UI. The default `broadcast` layout exports one full-bleed 1920×1080 MP4 and `frame-carrier.png` from the uninterrupted wide buildup and Madrid goal (**00:03.65–00:12.74**). The team-colored foot rings start on frame one; the cut also shows a carrier tag and speed, distance to the nearest opposing track, a fading ball trail, and a pass arc. This layout requires consecutive frames from one shot and ignores freeze metadata.
 
 Carrier and pass are estimates. A carrier needs repeated proximity to the projected ball; a pass needs a transition between distinct same-team carriers and observed ball movement in between. Speed and distance use projected positions, not official telemetry. For the Loom, YOLO often missed the match ball or locked onto other objects, so `broadcastBall` supplies visually checked ball waypoints as `[source seconds, cropped pixel x, cropped pixel y]`, interpolated between samples. The supplied `broadcastPossessionTeam` limits carrier candidates to Madrid for this attack so that a nearby defender is not treated as receiving the pass. Without these optional settings, the layout uses detected ball positions and considers both teams.
 
 The optional `broadcastFormation` setting names the defending `team` (`arsenal` or `madrid`) and its `goalX` (0 or 105 in pitch metres). It adds smoothed back and midfield lines from visible tracks, their typical depth separation across the shared lateral span, and the width of the visible back line. During the pass, it highlights the widest lateral gap between adjacent back-line tracks; that is not necessarily the path of the ball. It does not infer a full team formation or draw a line when the visible players do not support it. Remove the setting to disable the overlay.
+
+Set `showPassingAnalysis: true` inside `broadcastFormation` to show up to two pressing defenders’ cover shadows and up to two open teammate options. An open lane clears the displayed shadows and stays more than 1.5 m from tracked defenders. The pass callout counts only visible defenders whose depth at release was between the pass endpoints, and only for a pass moving toward their goal. Crossing a drawn line in the other direction is called a cutback, not a goalward line break. These are geometric estimates, not official event data.
 
 `--layout footage` restores the older full-bleed tracking annotations and freeze, or use `--layout dashboard` for the panels and radar. Set `squareFocus` to `[source seconds, horizontal fraction]` keyframes to pan the square crop in footage mode. The Loom profile's `showControl: false` hides Voronoi fills in either older layout.
 

@@ -10,6 +10,7 @@ import numpy as np
 
 from broadcast_tracks import broadcast_rings
 from formation import add_formation, stable_memberships
+from passing_analysis import add_passing_analysis, cover_shadow, lane_clear, pass_packing
 from pitch import calibrate, initial_projection, project
 from run import at_frame, create_viewer, render
 from tactics import add_broadcast_tactics, add_tactics, breakdown_index, control_zones, passing_lanes
@@ -18,6 +19,46 @@ from visuals import Presentation, draw_annotations, draw_formation, draw_radar
 
 
 class PipelineTests(unittest.TestCase):
+    def test_cover_shadow_blocks_passes_behind_defender(self):
+        origin, defender = np.array([10., 30.]), np.array([14., 30.])
+        shadow = cover_shadow(origin, defender)
+        self.assertEqual(shadow[:, 0].min(), 14.)
+        self.assertEqual(shadow[:, 0].max(), 22.)
+        self.assertGreater(np.ptp(shadow[2:, 1]), np.ptp(shadow[:2, 1]))
+        offset, receiver = np.array([10., 32.]), np.array([22., 31.8])
+        self.assertTrue(lane_clear(offset, receiver, [defender], []))
+        self.assertFalse(lane_clear(offset, receiver, [defender], [shadow]))
+        self.assertFalse(lane_clear(origin, np.array([21., 30.]), [defender], []))
+        self.assertTrue(lane_clear(origin, np.array([18., 38.]), [defender], [shadow]))
+        clipped = cover_shadow(np.array([95., 64.]), np.array([104., 67.]))
+        self.assertTrue(np.all(clipped <= [105., 68.]))
+
+    def test_open_lane_debounces_but_never_displays_a_blocked_lane(self):
+        frames = []
+        for i in range(10):
+            rings = dict(carrier=dict(team="madrid", pitch=[10, 30]),
+                         target=dict(team="madrid", pitch=[20, 30]),
+                         opponent=dict(team="arsenal", pitch=[16, 36 if i == 2 or i >= 5 else 30]))
+            frames.append(dict(broadcast=dict(rings=rings, spotlight=dict(carrier="carrier"),
+                                               passFrames=None, ballTrail=[])))
+        add_passing_analysis(frames, 30, "arsenal", 105)
+        outputs = [frame["broadcast"]["passingAnalysis"] for frame in frames]
+        self.assertTrue(all(not output["lanes"] for output in outputs[:5]))
+        self.assertTrue(all(output["lanes"] for output in outputs[5:]))
+        self.assertLess(outputs[5]["lanes"][0][1], outputs[7]["lanes"][0][1])
+
+    def test_packing_uses_goalward_depth_and_intersects_formation_segments(self):
+        ends = [[20, 15], [10, 15]]
+        defenders = [[18, 10], [12, 30], [20, 1], [10, 2], [5, 30], [22, 15]]
+        formation = {"back": np.array([[12, 12], [12, 19]]),
+                     "midfield": np.array([[18, 20], [18, 30]])}
+        self.assertEqual(pass_packing(ends, defenders, formation, 0),
+                         dict(players=2, lines=["back"], towardGoal=True))
+        self.assertEqual(pass_packing(ends, defenders, formation, 105),
+                         dict(players=0, lines=["back"], towardGoal=False))
+        self.assertEqual(pass_packing(ends[::-1], defenders, formation, 105),
+                         dict(players=2, lines=["back"], towardGoal=True))
+
     def test_defensive_shape_uses_visible_lines_and_highlights_widest_gap_during_pass(self):
         rings = {f"p{i}": dict(team="arsenal", pitch=p) for i, p in enumerate(
             [(10, 40), (10, 16), (10, 25), (16, 17), (16, 28), (16, 41)])}
@@ -104,9 +145,9 @@ class PipelineTests(unittest.TestCase):
         record["broadcast"]["rings"] = broadcast_rings(tracks["frames"], 30)[60]
         source = np.zeros((360, 640, 3), dtype=np.uint8)
         presentation = Presentation(tracks, layout="broadcast")
-        raw = presentation.content(source, 0)
+        opening = presentation.content(source, 0)
         frame = presentation.content(source, 60)
-        self.assertFalse(raw.any())
+        np.testing.assert_array_equal(opening, frame)
         self.assertTrue(frame[652:669, 700:750].any())
         self.assertFalse(frame[:600].any())
         self.assertFalse(frame[:, :620].any())

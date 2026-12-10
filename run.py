@@ -6,6 +6,7 @@ from pathlib import Path
 import cv2
 
 from formation import add_formation
+from passing_analysis import add_passing_analysis
 from pitch import pitch_lines
 from tactics import add_broadcast_tactics
 from track import arguments, crop_frame, cropped_size, make_tracks
@@ -91,6 +92,9 @@ def render(clip, tracks, output, square=True, stills_only=False, *,
         add_broadcast_tactics(tracks, broadcast_ball, broadcast_possession_team)
         if broadcast_formation:
             add_formation(tracks["frames"], tracks["fps"], broadcast_formation["team"], broadcast_formation["goalX"])
+            if broadcast_formation.get("showPassingAnalysis", False):
+                add_passing_analysis(tracks["frames"], tracks["fps"], broadcast_formation["team"],
+                                     broadcast_formation["goalX"])
         square = False
     if layout == "dashboard":
         create_viewer(tracks, output / "viewer.html", show_control=show_control)
@@ -117,7 +121,10 @@ def render(clip, tracks, output, square=True, stills_only=False, *,
                 spotlight = record["broadcast"]["spotlight"] or {}
                 speed = record["broadcast"]["rings"].get(spotlight.get("carrier"), {}).get("speedKmh") is not None
                 formation = record["broadcast"].get("formation", {})
-                return (formation.get("alpha", 0) >= .8 and formation.get("highlight") is not None,
+                packing = record["broadcast"].get("passingAnalysis", {}).get("packing") or {}
+                return (packing.get("alpha", 0) >= .9 and formation.get("alpha", 0) >= .8,
+                        formation.get("alpha", 0) >= .8 and formation.get("highlight") is not None,
+                        packing.get("alpha", 0) >= .9 and bool(record["broadcast"]["passArc"]),
                         speed, "distanceM" in spotlight, bool(record["broadcast"]["passArc"]),
                         spotlight.get("distanceM", 0))
 

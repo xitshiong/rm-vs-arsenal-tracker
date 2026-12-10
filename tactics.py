@@ -243,8 +243,12 @@ def add_broadcast_tactics(tracks, keyframes=(), possession_team=None):
                     if dt > .13 or np.linalg.norm(ball_pitch[k]-pos) > 1.2 + 42*dt:
                         break
                 trail.append((k, ball_pitch[k]))
-        arc = next(((ends, min(1., (i-j+1)/max(1, k-j)), 1-max(0., (i-k)/(.38*fps)))
-                    for j, k, ends in events if j < i < k + .38*fps), None)
+        current = next(((j, k, ends) for j, k, ends in events if j < i < k + .38*fps), None)
+        arc = None
+        if current:
+            j, k, ends = current
+            arc = (ends, min(1., (i-j+1)/max(1, k-j)), 1-max(0., (i-k)/(.38*fps)))
         frame["broadcast"] = {"rings": rings[i], "spotlight": spotlight, "ballTrail": [
             (pos.tolist(), (i-n)/(fps*.48)) for n, pos in reversed(trail)
-        ], "ballScreen": screens[i] if trail and trail[0][0] == i else None, "passArc": arc}
+        ], "ballScreen": screens[i] if trail and trail[0][0] == i else None, "passArc": arc,
+            "passFrames": current[:2] if current else None}
