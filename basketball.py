@@ -197,6 +197,46 @@ def reviewed_rings(frames, source_size, review, court):
         yield rings
 
 
+def shot_paths(frames, balls, fps, release, rim):
+    if rim is None:
+        yield from (None for _ in frames)
+        return
+    if release is None or rim <= release:
+        raise ValueError("shotRim must follow shotRelease.")
+    observed = []
+    fade = .45
+    for frame, ball in zip(frames, balls):
+        time = frame["sourceFrame"]/fps
+        projection = frame["projection"]
+        if release <= time <= rim and ball is not None:
+            inverse = np.linalg.inv(projection) if projection is not None else None
+            observed.append((ball, inverse))
+        if not observed or time > rim+fade:
+            yield None
+            continue
+        path = [tuple(project(np.asarray(projection) @ inverse, [point])[0])
+                if projection is not None and inverse is not None else tuple(point)
+                for point, inverse in observed]
+        if release <= time <= rim and ball is not None:
+            path[-1] = tuple(ball)
+        yield dict(screen=path, alpha=1-max(0, time-rim)/fade, airborne=time <= rim)
+
+
+def export_basketball_tracks(data):
+    spacing = data["spacing"]
+    arc = data.get("shotArc")
+    return dict(
+        players={key: dict(team=r["team"], screen=list(r["center"]),
+                           court=list(map(float, r["pitch"])) if r["pitch"] is not None else None)
+                 for key, r in data["rings"].items()},
+        ball=list(data["trail"][-1]) if data["trail"] else None,
+        shotArc={**arc, "screen": np.asarray(arc["screen"]).tolist()} if arc is not None else None,
+        contest=data["contest"], helpGap=data["help"], openLane=data["lane"],
+        spacing=dict(area=spacing["area"], count=spacing["count"], hull=spacing["hull"].tolist())
+        if spacing is not None else None,
+    )
+
+
 def basketball_frames(tracks, profile, court):
     frames, fps = tracks["frames"], tracks["fps"]
     if not frames or not broadcast_sequence(frames):
@@ -221,9 +261,10 @@ def basketball_frames(tracks, profile, court):
     driver = profile.get("possessionPlayer")
     trail = []
     flight_start = profile.get("shotRelease")
+    arcs = shot_paths(frames, balls, fps, flight_start, profile.get("shotRim"))
     source_size = tracks.get("sourceSize")
     spacing_bounds = fill_frame_bounds(*source_size, *BROADCAST_SIZE) if source_size else None
-    for frame, ball, roster in zip(frames, balls, rings):
+    for frame, ball, roster, arc in zip(frames, balls, rings, arcs):
         active = {key: p for key, p in roster.items() if p["pitch"] is not None and p["alpha"] >= .5}
         in_flight = flight_start is not None and frame["sourceFrame"]/fps >= flight_start
         if in_flight:
@@ -240,7 +281,8 @@ def basketball_frames(tracks, profile, court):
             trail.append(ball)
             trail = trail[-max(2, round(fps*.20)):]
         yield dict(projection=frame["projection"], rings=roster, spacing=spacing, contest=contest,
-                   lane=lane, help=help_defense(active, contest), trail=tuple(trail), attack=attacking)
+                   lane=lane, help=help_defense(active, contest), trail=tuple(trail), attack=attacking,
+                   shotArc=arc)
 
 
 INK = (25, 27, 24)
@@ -260,14 +302,15 @@ def basketball_still_score(data):
          / max(1, a["height"]+b["height"]) for a, b in combinations(rings, 2)),
         default=0,
     )
-    return len(rings), data["help"] is not None, data["lane"] is not None, separation
+    arc = data.get("shotArc")
+    return (arc is not None and arc["airborne"], len(arc["screen"]) if arc else 0, len(rings),
+            data["help"] is not None, data["lane"] is not None, separation)
 
 
 def draw_basketball(frame, data, court, title):
     shot = frame.copy()
     height, width = shot.shape[:2]
     scale = height/1080
-    h = np.asarray(data["projection"]) if data["projection"] is not None else None
     rings = data["rings"]
     line_width = max(1, round(2*scale))
     label_scale = max(.42, .57*scale)
@@ -281,35 +324,12 @@ def draw_basketball(frame, data, court, title):
     def label(anchor, message, color=GOLD, **kwargs):
         broadcast_label(shot, anchor, message, color, scale=label_scale, occupied=occupied, **kwargs)
 
-    shade = shot.copy()
-    spacing = data["spacing"]
-    if h is not None and spacing:
-        poly = pixels(project(h, spacing["hull"]))
-        color = court.colors[data["attack"]]
-        cv2.fillConvexPoly(shade, poly, color, cv2.LINE_AA)
-        cv2.addWeighted(shade, .11, shot, .89, 0, dst=shot)
-        cv2.polylines(shot, [poly], True, color, line_width, cv2.LINE_AA)
-    if h is not None:
-        markings = shot.copy()
-        for line in court.lines:
-            path = project(h, line)
-            if np.isfinite(path).all() and np.abs(path).max() < 32767:
-                cv2.polylines(markings, [pixels(path)], False, WHITE, line_width, cv2.LINE_AA)
-        cv2.addWeighted(markings, .14, shot, .86, 0, dst=shot)
-
-    if data["lane"]:
-        start, end = (np.asarray(rings[key]["center"]) for key in data["lane"])
-        for t in np.linspace(.16, .82, 8):
-            cv2.line(shot, tuple(pixels(start+t*(end-start))), tuple(pixels(start+(t+.044)*(end-start))),
-                     GOLD, line_width, cv2.LINE_AA)
-        label(.56*start+.44*end, "OPEN LANE", below=True)
     if data["contest"]:
         handler, defender, distance = data["contest"]
         start, end = (pixels(rings[key]["center"]) for key in (handler, defender))
         cv2.line(shot, start, end, INK, line_width+2, cv2.LINE_AA)
         cv2.line(shot, start, end, WHITE, line_width, cv2.LINE_AA)
-        metric = "CONTEST" if distance <= 8 else "NEAREST DEFENDER"
-        label((start+end)*.5 + (0, 18*scale), f"{metric}  {distance:.1f} FT", WHITE, below=True)
+        label((start+end)*.5 + (0, 18*scale), f"CONTEST  {distance:.1f} FT", WHITE, below=True)
     if data["help"]:
         handler, helper, gap = data["help"]
         start, end = (np.asarray(rings[key]["center"]) for key in (helper, handler))
@@ -333,13 +353,34 @@ def draw_basketball(frame, data, court, title):
         cv2.ellipse(layer, feet, axes, 0, 0, 360, court.colors[ring["team"]], line_width, cv2.LINE_AA)
         cv2.addWeighted(layer, ring["alpha"], area, 1-ring["alpha"], 0, dst=area)
 
+    for key, ring in rings.items():
+        x, y = ring["center"]
+        if ring["alpha"] >= .5:
+            broadcast_label(shot, (x, y+ring_sizes[key]*.29+4*scale), key.rsplit("-", 1)[-1],
+                            court.colors[ring["team"]], scale=max(.34, .42*scale),
+                            below=True, occupied=occupied)
+
+    arc = data.get("shotArc")
+    if arc and len(arc["screen"]) > 1:
+        path = pixels(arc["screen"])
+        halo = shot.copy()
+        cv2.polylines(halo, [path], False, GOLD, line_width+8, cv2.LINE_AA)
+        cv2.addWeighted(halo, .24*arc["alpha"], shot, 1-.24*arc["alpha"], 0, dst=shot)
+        core = shot.copy()
+        cv2.polylines(core, [path], False, GOLD, line_width+1, cv2.LINE_AA)
+        cv2.addWeighted(core, arc["alpha"], shot, 1-arc["alpha"], 0, dst=shot)
+
     if data["trail"]:
         trail = pixels(data["trail"])
-        if len(trail) > 1:
+        if len(trail) > 1 and not (arc and arc["airborne"]):
+            halo = shot.copy()
+            cv2.polylines(halo, [trail], False, GOLD, line_width+5, cv2.LINE_AA)
+            cv2.addWeighted(halo, .22, shot, .78, 0, dst=shot)
             cv2.polylines(shot, [trail], False, GOLD, line_width, cv2.LINE_AA)
-        cv2.circle(shot, trail[-1], max(4, round(8*scale)), GOLD, line_width, cv2.LINE_AA)
+        radius = max(5, round(11*scale))
+        cv2.circle(shot, trail[-1], radius, INK, line_width+2, cv2.LINE_AA)
+        cv2.circle(shot, trail[-1], radius, GOLD, line_width, cv2.LINE_AA)
     label((width*.50, height*.038), title, WHITE, below=True)
-    if spacing:
-        label((width*.50, height*.077), f"{data['attack'].upper()} SPACING   {spacing['area']:.0f} SQ FT  /  {spacing['count']} VISIBLE",
-              court.colors[data["attack"]], below=True)
+    if arc and arc["airborne"]:
+        label((width*.50, height*.077), "SHOT FLIGHT", GOLD, below=True)
     return fill_frame(shot, *BROADCAST_SIZE)

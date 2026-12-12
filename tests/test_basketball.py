@@ -1,11 +1,13 @@
 from types import SimpleNamespace
+import json
 import unittest
 
 import cv2
 import numpy as np
 
 from basketball import (Court, analyze_possession, basketball_frames, basketball_still_score,
-                        court_lines, handler_at, help_defense, lane_clearance, stabilize_court_teams)
+                        court_lines, export_basketball_tracks, handler_at, help_defense,
+                        lane_clearance, stabilize_court_teams)
 from pitch import initial_projection, project
 from track import ball_detections
 
@@ -100,6 +102,21 @@ class BasketballTests(unittest.TestCase):
         self.assertEqual(ball_detections(boxes, ground, None, court.contains, margin=3),
                          [(.8, [959., 75.])])
 
+    def test_shot_arc_grows_with_observed_ball_and_compensates_for_camera(self):
+        frames = [dict(sourceFrame=n, shot=0, projection=[[1, 0, n*3], [0, 1, 0], [0, 0, 1]],
+                       people=[], ball=None) for n in range(7)]
+        profile = dict(shotRelease=.2, shotRim=.4,
+                       broadcastBall=[[n/10, 20+n*5, 10+(n-3)**2] for n in range(7)])
+        data = list(basketball_frames(dict(frames=frames, fps=10), profile, Court(TEAMS)))
+        self.assertIsNone(data[1]["shotArc"])
+        self.assertEqual(data[2]["shotArc"]["screen"], [(30, 11)])
+        self.assertEqual(data[4]["shotArc"]["screen"], [(36, 11), (38, 10), (40, 11)])
+        self.assertFalse(data[5]["shotArc"]["airborne"])
+        self.assertLess(data[5]["shotArc"]["alpha"], 1)
+        output = json.loads(json.dumps(export_basketball_tracks(data[4]), allow_nan=False))
+        self.assertEqual(output["ball"], [40, 11])
+        self.assertEqual(output["shotArc"]["screen"][-1], output["ball"])
+
     def test_sustained_team_change_splits_an_id_switch(self):
         labels = ["unknown"] + ["home"]*20 + ["away"]*20
         frames = [{"people": [{"id": "a", "team": team}]} for team in labels]
@@ -135,6 +152,7 @@ class BasketballTests(unittest.TestCase):
             self.assertEqual(set(overlays[n]["rings"]), set(home+away))
             self.assertEqual(overlays[n]["rings"]["h0"]["alpha"], 1)
         self.assertEqual(overlays[6]["rings"]["h0"]["center"], (30, 40))
+        self.assertEqual(export_basketball_tracks(overlays[6])["players"]["h0"]["screen"], [30, 40])
         np.testing.assert_allclose(overlays[6]["rings"]["h0"]["pitch"], [15, 20])
         self.assertNotIn("a4", overlays[-1]["rings"])
         self.assertEqual(overlays[0]["help"][0], "h0")

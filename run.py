@@ -5,7 +5,7 @@ from pathlib import Path
 
 import cv2
 
-from basketball import Court, basketball_frames, basketball_still_score, draw_basketball
+from basketball import Court, basketball_frames, basketball_still_score, draw_basketball, export_basketball_tracks
 from formation import add_formation
 from passing_analysis import add_passing_analysis
 from pitch import pitch_lines
@@ -183,6 +183,7 @@ def render_basketball(clip, tracks, output, profile, court, *, stills_only=False
                 n = record["sourceFrame"]
                 frame = at_frame(capture, n, crop)
                 rendered = draw_basketball(frame, data, court, title)
+                record["basketball"] = export_basketball_tracks(data)
                 if stream is not None:
                     stream.write(rendered.tobytes())
                 score = basketball_still_score(data)
@@ -204,6 +205,7 @@ def render_basketball(clip, tracks, output, profile, court, *, stills_only=False
         if small.stat().st_size >= 10_000_000:
             small.unlink()
             raise RuntimeError("The iMessage copy exceeded 10 MB.")
+    (output / "tracks.json").write_text(json.dumps(tracks, separators=(",", ":"), allow_nan=False))
 
 
 if __name__ == "__main__":
