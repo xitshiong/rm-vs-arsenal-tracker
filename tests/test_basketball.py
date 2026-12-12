@@ -61,6 +61,29 @@ class BasketballTests(unittest.TestCase):
         self.assertEqual(spacing["count"], 4)
         self.assertEqual(spacing["area"], 104)
 
+    def test_team_formations_stay_on_the_floor_through_one_missing_calibration(self):
+        court = Court(TEAMS)
+        before = np.array([[10., 0, 190], [0, 10, 250], [0, 0, 1]])
+        after = np.array([[10., 0, 210], [0, 10, 250], [0, 0, 1]])
+        frames = [dict(sourceFrame=n, shot=0, projection=matrix, ball=None, people=[])
+                  for n, matrix in enumerate((before, None, after))]
+        feet = [(300, 350), (500, 350), (300, 550), (380, 400), (420, 380)]
+        feet += [(x+530, y) for x, y in feet]
+        review = dict(size=[1920, 1080],
+                      teams={team: [f"{team}-{i}" for i in range(5)] for team in TEAMS},
+                      frames=[[0, *feet], [2, *feet]])
+        data = list(basketball_frames(dict(frames=frames, fps=30, sourceSize=[1920, 1080]),
+                                      dict(playerFeet=review), court))
+        self.assertIsNone(data[1]["projection"])
+        for frame in data:
+            self.assertEqual(set(frame["formations"]), set(TEAMS))
+            np.testing.assert_allclose(frame["formations"]["home"][1], feet[:5])
+        image = draw_basketball(np.zeros((1080, 1920, 3), np.uint8), data[1], court, "TEST")
+        np.testing.assert_allclose(image[440, 322], np.asarray(court.colors["home"])*.16, atol=1)
+        np.testing.assert_allclose(image[440, 852], np.asarray(court.colors["away"])*.16, atol=1)
+        self.assertGreater(int(image[350, 400].max()), int(image[440, 322].max()))
+        self.assertFalse(image[440, 660].any())
+
     def test_help_defender_is_nearest_other_defender(self):
         roster = {"h": player("home", [1, 1]), "a": player("home", [2, 2]),
                   "primary": player("away", [4, 1]), "help": player("away", [1, 7]),

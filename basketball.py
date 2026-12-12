@@ -189,8 +189,6 @@ def reviewed_rings(frames, source_size, review, court):
         for j, (ident, team) in enumerate(roster):
             x, y = dense[i, j]
             center = x*width/ref_width, y*height/ref_height
-            if not (0 <= center[0] < width and 0 <= center[1] < height):
-                continue
             pitch = project(ground, [center])[0] if ground is not None else None
             rings[ident] = dict(team=team, center=center, height=(.055+.34*y/ref_height)*height,
                                 alpha=1, pitch=pitch if pitch is not None and court.contains(pitch, 2) else None)
@@ -234,6 +232,33 @@ def export_basketball_tracks(data):
     )
 
 
+def formation_projection(frames, index):
+    matrix = frames[index]["projection"]
+    if matrix is not None or not 0 < index < len(frames)-1:
+        return matrix
+    before, after = (frames[i]["projection"] for i in (index-1, index+1))
+    if before is not None and after is not None:
+        before, after = np.asarray(before), np.asarray(after)
+        return (before/before[2, 2] + after/after[2, 2])*.5
+    return None
+
+
+def team_formations(roster, court, matrix):
+    if matrix is None:
+        return {}
+    matrix = np.asarray(matrix)
+    ground = np.linalg.inv(matrix)
+    formations = {}
+    for team in court.teams:
+        feet = [ring["center"] for ring in roster.values() if ring["team"] == team]
+        if len(feet) < 2:
+            continue
+        points = np.clip(project(ground, feet), (0, 0), court.size).astype(np.float32)
+        hull = cv2.convexHull(points).reshape(-1, 2)
+        formations[team] = (project(matrix, hull), project(matrix, points))
+    return formations
+
+
 def basketball_frames(tracks, profile, court):
     frames, fps = tracks["frames"], tracks["fps"]
     if not frames or not broadcast_sequence(frames):
@@ -261,7 +286,12 @@ def basketball_frames(tracks, profile, court):
     arcs = shot_paths(frames, balls, fps, flight_start, profile.get("shotRim"))
     source_size = tracks.get("sourceSize")
     spacing_bounds = fill_frame_bounds(*source_size, *BROADCAST_SIZE) if source_size else None
-    for frame, ball, roster, arc in zip(frames, balls, rings, arcs):
+    for i, (frame, ball, roster, arc) in enumerate(zip(frames, balls, rings, arcs)):
+        formations = team_formations(roster, court, formation_projection(frames, i))
+        if review:
+            width, height = source_size
+            roster = {key: ring for key, ring in roster.items()
+                      if 0 <= ring["center"][0] < width and 0 <= ring["center"][1] < height}
         active = {key: p for key, p in roster.items() if p["pitch"] is not None and p["alpha"] >= .5}
         in_flight = flight_start is not None and frame["sourceFrame"]/fps >= flight_start
         if in_flight:
@@ -279,7 +309,7 @@ def basketball_frames(tracks, profile, court):
             trail = trail[-max(2, round(fps*.20)):]
         yield dict(projection=frame["projection"], rings=roster, spacing=spacing, contest=contest,
                    lane=lane, help=help_defense(active, contest), trail=tuple(trail), attack=attacking,
-                   shotArc=arc)
+                   shotArc=arc, formations=formations)
 
 
 INK = (25, 27, 24)
@@ -290,6 +320,19 @@ HELP = (255, 198, 141)
 
 def pixels(points):
     return np.rint(points).astype(np.int32)
+
+
+def draw_team_formations(shot, formations, court, scale):
+    for team, (hull, _) in formations.items():
+        if len(hull) >= 3:
+            layer = shot.copy()
+            cv2.fillConvexPoly(layer, pixels(hull), court.colors[team], cv2.LINE_AA)
+            cv2.addWeighted(layer, .16, shot, .84, 0, dst=shot)
+    for team, (_, feet) in formations.items():
+        layer = shot.copy()
+        for start, end in combinations(pixels(feet), 2):
+            cv2.line(layer, start, end, court.colors[team], max(1, round(2*scale)), cv2.LINE_AA)
+        cv2.addWeighted(layer, .36, shot, .64, 0, dst=shot)
 
 
 def basketball_still_score(data):
@@ -310,6 +353,7 @@ def draw_basketball(frame, data, court, title):
     scale = height/1080
     rings = data["rings"]
     line_width = max(1, round(2*scale))
+    draw_team_formations(shot, data["formations"], court, scale)
     label_scale = max(.42, .57*scale)
     ring_sizes = {key: max(round(10*scale), round(ring["height"]*.15)) for key, ring in rings.items()}
     occupied = []

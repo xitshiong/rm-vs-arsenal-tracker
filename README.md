@@ -51,7 +51,7 @@ The showcase uses the same weights and `--imgsz` as the tracking run. Its full-s
 
 ## NBA broadcast cut
 
-The offline basketball mode renders the broadcast full-screen at source speed. It adds jersey tags, team-colored foot rings, and a glowing ball trail. The contest line reports the handler's distance to the nearest defender. The help arrow shows the gap to the next-nearest defender as a possible rotation, not a confirmed assignment. When configured, the shot arc follows the reviewed image-space flight from release to the rim.
+The offline basketball mode renders the broadcast full-screen at source speed. It adds jersey tags, team-colored foot rings, and a glowing ball trail. Translucent team shapes and thin links between teammates show both formations on the floor, underneath the tracking overlays. The contest line reports the handler's distance to the nearest defender. The help arrow shows the gap to the next-nearest defender as a possible rotation, not a confirmed assignment. When configured, the shot arc follows the reviewed image-space flight from release to the rim.
 
 The included [NBA Cup profile](nba-cup-profile.json) is calibrated to the Prime Video feed in ESPN's [Spurs–Celtics game highlights](https://www.espn.com/nba/video/_/gameId/401909456) from the December 11, 2026 final. Save the highlight reel locally as `cup-final-highlights.mp4`, then extract the calibrated excerpt and render:
 
