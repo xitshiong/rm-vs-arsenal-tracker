@@ -84,6 +84,21 @@ class BasketballTests(unittest.TestCase):
         self.assertGreater(int(image[350, 400].max()), int(image[440, 322].max()))
         self.assertFalse(image[440, 660].any())
 
+    def test_team_formations_exclude_feet_beyond_the_picture(self):
+        feet = [(40, 30), (60, 30), (50, 70), (-1, 40), (2, 55)]
+        feet += [(x+90, y) for x, y in feet]
+        review = dict(size=[200, 100],
+                      teams={team: [f"{team}-{i}" for i in range(5)] for team in TEAMS},
+                      frames=[[0, *feet]])
+        frame = dict(sourceFrame=0, shot=0, projection=np.diag([2., 2., 1.]), ball=None, people=[])
+        data = next(basketball_frames(dict(frames=[frame], fps=30, sourceSize=[200, 100]),
+                                      dict(playerFeet=review), Court(TEAMS)))
+        self.assertNotIn("home-3", data["rings"])
+        self.assertIn("home-4", data["rings"])
+        hull, endpoints = data["formations"]["home"]
+        self.assertEqual(set(map(tuple, hull)), set(feet[:3]))
+        np.testing.assert_allclose(endpoints, feet[:3])
+
     def test_help_defender_is_nearest_other_defender(self):
         roster = {"h": player("home", [1, 1]), "a": player("home", [2, 2]),
                   "primary": player("away", [4, 1]), "help": player("away", [1, 7]),

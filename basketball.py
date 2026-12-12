@@ -189,6 +189,8 @@ def reviewed_rings(frames, source_size, review, court):
         for j, (ident, team) in enumerate(roster):
             x, y = dense[i, j]
             center = x*width/ref_width, y*height/ref_height
+            if not (0 <= center[0] < width and 0 <= center[1] < height):
+                continue
             pitch = project(ground, [center])[0] if ground is not None else None
             rings[ident] = dict(team=team, center=center, height=(.055+.34*y/ref_height)*height,
                                 alpha=1, pitch=pitch if pitch is not None and court.contains(pitch, 2) else None)
@@ -287,11 +289,12 @@ def basketball_frames(tracks, profile, court):
     source_size = tracks.get("sourceSize")
     spacing_bounds = fill_frame_bounds(*source_size, *BROADCAST_SIZE) if source_size else None
     for i, (frame, ball, roster, arc) in enumerate(zip(frames, balls, rings, arcs)):
-        formations = team_formations(roster, court, formation_projection(frames, i))
-        if review:
-            width, height = source_size
-            roster = {key: ring for key, ring in roster.items()
-                      if 0 <= ring["center"][0] < width and 0 <= ring["center"][1] < height}
+        visible = roster
+        if spacing_bounds is not None:
+            left, top, width, height = spacing_bounds
+            visible = {key: ring for key, ring in roster.items()
+                       if left <= ring["center"][0] < left+width and top <= ring["center"][1] < top+height}
+        formations = team_formations(visible, court, formation_projection(frames, i))
         active = {key: p for key, p in roster.items() if p["pitch"] is not None and p["alpha"] >= .5}
         in_flight = flight_start is not None and frame["sourceFrame"]/fps >= flight_start
         if in_flight:
