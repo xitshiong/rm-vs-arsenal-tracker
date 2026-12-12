@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from basketball import (Court, analyze_possession, basketball_frames, basketball_still_score,
-                        court_lines, export_basketball_tracks, handler_at, help_defense,
+                        court_lines, draw_basketball, export_basketball_tracks, handler_at, help_defense,
                         lane_clearance, stabilize_court_teams)
 from pitch import initial_projection, project
 from track import ball_detections
@@ -116,6 +116,20 @@ class BasketballTests(unittest.TestCase):
         output = json.loads(json.dumps(export_basketball_tracks(data[4]), allow_nan=False))
         self.assertEqual(output["ball"], [40, 11])
         self.assertEqual(output["shotArc"]["screen"][-1], output["ball"])
+
+    def test_shot_arc_does_not_draw_or_export_a_bridge_across_ball_loss(self):
+        screens = [(400, 400), (480, 400), None, None, (960, 400), (1040, 400)]
+        frames = [dict(sourceFrame=n, shot=0, projection=None, people=[],
+                       ball={"screen": point} if point else None) for n, point in enumerate(screens)]
+        court = Court(TEAMS)
+        arc = list(basketball_frames(dict(frames=frames, fps=10), dict(shotRelease=0, shotRim=.5), court))[-1]
+        exported = export_basketball_tracks(arc)
+        self.assertEqual(exported["shotArc"]["screen"],
+                         [[400, 400], [480, 400], None, [960, 400], [1040, 400]])
+        image = draw_basketball(np.zeros((1080, 1920, 3), np.uint8), arc, court, "TEST")
+        self.assertTrue(image[400, 440].any())
+        self.assertFalse(image[400, 700].any())
+        self.assertTrue(image[400, 1000].any())
 
     def test_sustained_team_change_splits_an_id_switch(self):
         labels = ["unknown"] + ["home"]*20 + ["away"]*20

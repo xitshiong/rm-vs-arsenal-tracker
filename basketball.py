@@ -207,8 +207,11 @@ def shot_paths(frames, balls, fps, release, rim):
     fade = .45
     for frame, ball in zip(frames, balls):
         time = frame["sourceFrame"]/fps
-        if release <= time <= rim and ball is not None:
-            observed.append(tuple(ball))
+        if release <= time <= rim:
+            if ball is not None:
+                observed.append(tuple(ball))
+            elif observed and observed[-1] is not None:
+                observed.append(None)
         if not observed or time > rim+fade:
             yield None
             continue
@@ -223,7 +226,8 @@ def export_basketball_tracks(data):
                            court=list(map(float, r["pitch"])) if r["pitch"] is not None else None)
                  for key, r in data["rings"].items()},
         ball=list(data["trail"][-1]) if data["trail"] else None,
-        shotArc={**arc, "screen": np.asarray(arc["screen"]).tolist()} if arc is not None else None,
+        shotArc={**arc, "screen": [list(map(float, point)) if point is not None else None
+                                   for point in arc["screen"]]} if arc is not None else None,
         contest=data["contest"], helpGap=data["help"], openLane=data["lane"],
         spacing=dict(area=spacing["area"], count=spacing["count"], hull=spacing["hull"].tolist())
         if spacing is not None else None,
@@ -296,7 +300,7 @@ def basketball_still_score(data):
         default=0,
     )
     arc = data.get("shotArc")
-    return (arc is not None and arc["airborne"], len(arc["screen"]) if arc else 0, len(rings),
+    return (arc is not None and arc["airborne"], sum(p is not None for p in arc["screen"]) if arc else 0, len(rings),
             data["help"] is not None, data["lane"] is not None, separation)
 
 
@@ -354,13 +358,22 @@ def draw_basketball(frame, data, court, title):
                             below=True, occupied=occupied)
 
     arc = data.get("shotArc")
-    if arc and len(arc["screen"]) > 1:
-        path = pixels(arc["screen"])
+    segments = []
+    if arc:
+        path = []
+        for point in [*arc["screen"], None]:
+            if point is None:
+                if len(path) > 1:
+                    segments.append(pixels(path))
+                path = []
+            else:
+                path.append(point)
+    if segments:
         halo = shot.copy()
-        cv2.polylines(halo, [path], False, GOLD, line_width+8, cv2.LINE_AA)
+        cv2.polylines(halo, segments, False, GOLD, line_width+8, cv2.LINE_AA)
         cv2.addWeighted(halo, .24*arc["alpha"], shot, 1-.24*arc["alpha"], 0, dst=shot)
         core = shot.copy()
-        cv2.polylines(core, [path], False, GOLD, line_width+1, cv2.LINE_AA)
+        cv2.polylines(core, segments, False, GOLD, line_width+1, cv2.LINE_AA)
         cv2.addWeighted(core, arc["alpha"], shot, 1-arc["alpha"], 0, dst=shot)
 
     if data["trail"]:
