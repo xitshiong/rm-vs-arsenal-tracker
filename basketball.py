@@ -201,7 +201,12 @@ def basketball_frames(tracks, profile, court):
             p for p in frame["people"] if p["team"] in court.teams and p["pitch"] is not None
         ]} for frame in frames]
         rings = broadcast_rings(player_frames, fps)
-    balls = broadcast_ball(frames, profile.get("broadcastBall", ()), fps)
+    keyframes = profile.get("broadcastBall", ())
+    if keyframes and "sourceSize" in profile:
+        width, height = tracks["sourceSize"]
+        reference_width, reference_height = profile["sourceSize"]
+        keyframes = [(t, x*width/reference_width, y*height/reference_height) for t, x, y in keyframes]
+    balls = broadcast_ball(frames, keyframes, fps)
     offense = profile.get("possessionTeam")
     if offense is not None and offense not in court.teams:
         raise ValueError("possessionTeam must be a configured team.")

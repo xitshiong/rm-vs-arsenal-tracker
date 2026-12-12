@@ -68,6 +68,18 @@ class BasketballTests(unittest.TestCase):
         self.assertIsNone(handler_at(roster, (30, 5), "home", "h"))
         self.assertIsNone(handler_at(roster, (69, 50), "home"))
 
+    def test_ball_waypoints_scale_from_profile_source_size(self):
+        frames = [
+            dict(sourceFrame=n, shot=0, projection=None, people=[], ball={"screen": [4, 5]})
+            for n in range(3)
+        ]
+        tracks = dict(frames=frames, fps=2, sourceSize=[400, 100])
+        profile = dict(sourceSize=[800, 400], broadcastBall=[[0, 400, 200], [1, 200, 40]])
+        overlays = list(basketball_frames(tracks, profile, Court(TEAMS)))
+        self.assertEqual([r["trail"][-1] for r in overlays], [(200, 50), (150, 30), (100, 10)])
+        automatic = next(basketball_frames(tracks, {"sourceSize": [800, 400]}, Court(TEAMS)))
+        self.assertEqual(automatic["trail"], ([4, 5],))
+
     def test_sustained_team_change_splits_an_id_switch(self):
         labels = ["unknown"] + ["home"]*20 + ["away"]*20
         frames = [{"people": [{"id": "a", "team": team}]} for team in labels]
