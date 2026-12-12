@@ -49,28 +49,30 @@ def grass_mask(frame):
     return cv2.inRange(hsv, (28, 48, 28), (103, 255, 255))
 
 
-def reference_mask(gray, h):
+def reference_mask(gray, h, lines=None):
     height, width = gray.shape
     mask = np.zeros_like(gray)
-    line = np.linalg.inv(h).T @ np.array([0, 1, 0])
-    if abs(line[1]) > 1e-8:
-        yl = int(np.clip(-line[2]/line[1], 0, height*.55))
-        yr = int(np.clip(-(line[0]*width+line[2])/line[1], 0, height*.55))
-        cv2.fillConvexPoly(mask, np.array([(0, 0), (width, 0), (width, yr), (0, yl)]), 255)
-    for line in pitch_lines():
+    if lines is None:
+        line = np.linalg.inv(h).T @ np.array([0, 1, 0])
+        if abs(line[1]) > 1e-8:
+            yl = int(np.clip(-line[2]/line[1], 0, height*.55))
+            yr = int(np.clip(-(line[0]*width+line[2])/line[1], 0, height*.55))
+            cv2.fillConvexPoly(mask, np.array([(0, 0), (width, 0), (width, yr), (0, yl)]), 255)
+    for line in pitch_lines() if lines is None else lines:
         points = project(h, line)
         if np.all(np.isfinite(points)) and np.max(np.abs(points)) < 32767:
             cv2.polylines(mask, [points.astype(np.int32)], False, 255, 24, cv2.LINE_8)
-    mask[:int(height*.1), :int(width*.34)] = 0
-    mask[int(height*.77):int(height*.83), int(width*.73):int(width*.915)] = 0
+    if lines is None:
+        mask[:int(height*.1), :int(width*.34)] = 0
+        mask[int(height*.77):int(height*.83), int(width*.73):int(width*.915)] = 0
     return mask
 
 
-def step_projection(previous, current, h):
+def step_projection(previous, current, h, lines=None):
     """Register painted lines and static stadium keypoints between source frames."""
-    mask = reference_mask(previous, h)
+    mask = reference_mask(previous, h, lines)
     masked = cv2.goodFeaturesToTrack(previous, 420, .009, 9, mask=mask, blockSize=5)
-    wide = cv2.goodFeaturesToTrack(previous, 110, .014, 12, blockSize=5)
+    wide = cv2.goodFeaturesToTrack(previous, 110, .014, 12, blockSize=5) if lines is None or masked is None or len(masked) < 24 else None
     src = wide if masked is None else masked if wide is None else np.concatenate((masked, wide))
     if src is None or len(src) < 14:
         return None
@@ -95,14 +97,14 @@ def step_projection(previous, current, h):
     return updated / updated[2, 2]
 
 
-def calibrate(frames, seed, h):
+def calibrate(frames, seed, h, *, lines=None):
     gray = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in frames]
     matrices = [None] * len(frames)
     matrices[seed] = h
     for direction, stop in [(1, len(gray)), (-1, -1)]:
         latest = seed
         for i in range(seed + direction, stop, direction):
-            matrices[i] = step_projection(gray[latest], gray[i], matrices[latest])
+            matrices[i] = step_projection(gray[latest], gray[i], matrices[latest], lines)
             if matrices[i] is not None:
                 latest = i
     return matrices

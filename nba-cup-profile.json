@@ -1,0 +1,41 @@
+{
+  "sport": "basketball",
+  "subtitle": "NBA CUP FINAL  /  CELTICS vs SPURS",
+  "sourceUrl": "https://www.espn.com/nba/video/_/gameId/401909456",
+  "sourceCredit": "2026 EMIRATES NBA CUP FINAL  /  PRIME VIDEO VIA ESPN HIGHLIGHTS",
+  "referenceSize": [960, 540],
+  "possessionTeam": "Celtics",
+  "shotRelease": 5.05,
+  "broadcastBall": [
+    [0.4, 190, 442], [0.53, 169, 447], [0.7, 180, 470], [0.95, 248, 544],
+    [1.2, 238, 528], [1.45, 228, 494], [1.7, 260, 504], [1.95, 330, 550],
+    [2.2, 356, 572], [2.45, 330, 544], [2.7, 328, 574], [2.95, 342, 616],
+    [3.2, 318, 636], [3.45, 242, 650], [3.7, 206, 578], [3.95, 206, 542],
+    [4.2, 280, 532], [4.45, 434, 532], [4.7, 488, 490], [4.95, 522, 382]
+  ],
+  "teams": {
+    "Celtics": {
+      "color": "#61ffc5",
+      "jerseyHSV": [[[30, 40, 26], [105, 255, 195]], [[0, 0, 0], [179, 145, 76]]],
+      "jerseyMin": 0.23,
+      "accentHSV": [[[36, 58, 38], [96, 255, 203]]],
+      "accentMin": 0.040
+    },
+    "Spurs": {
+      "color": "#c7ddff",
+      "jerseyHSV": [[[0, 0, 118], [179, 77, 255]]],
+      "jerseyMin": 0.20,
+      "shortsHSV": [[[0, 0, 123], [179, 69, 255]]],
+      "shortsMin": 0.17
+    }
+  },
+  "shots": [
+    {
+      "start": 0.4,
+      "end": 8.2,
+      "reference": 3,
+      "title": "4TH QUARTER  /  BOSTON POSSESSION",
+      "anchors": [[47, 0, 17, 221], [47, 50, 22, 466], [94, 0, 671, 195], [94, 50, 966, 357]]
+    }
+  ]
+}

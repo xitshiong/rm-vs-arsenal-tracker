@@ -5,6 +5,7 @@ from pathlib import Path
 
 import cv2
 
+from basketball import Court, basketball_frames, draw_basketball
 from formation import add_formation
 from passing_analysis import add_passing_analysis
 from pitch import pitch_lines
@@ -161,17 +162,70 @@ def render(clip, tracks, output, square=True, stills_only=False, *,
         capture.release()
 
 
+def render_basketball(clip, tracks, output, profile, court, *, stills_only=False):
+    frames = tracks["frames"]
+    capture = cv2.VideoCapture(str(clip))
+    if not capture.isOpened():
+        raise ValueError(f"Cannot open clip: {clip}")
+    master = output / "nba-tactical-tracker.mp4"
+    preview = output / "frame-basketball.png"
+    title = profile.get("subtitle", "NBA  /  POSSESSION BREAKDOWN")
+    options = basketball_frames(tracks, profile, court)
+    best = (-1, -1, -1, -1)
+    still = None
+    try:
+        crop = tracks.get("crop")
+        if crop is not None:
+            cropped_size([int(capture.get(i)) for i in (cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT)], crop)
+        with ExitStack() as stack:
+            stream = None if stills_only else stack.enter_context(encoder(master, 1920, 1080, tracks["fps"]))
+            for record, data in zip(frames, options):
+                n = record["sourceFrame"]
+                frame = at_frame(capture, n, crop)
+                rendered = draw_basketball(frame, data, court, title)
+                if stream is not None:
+                    stream.write(rendered.tobytes())
+                score = (data["contest"] is not None, data["lane"] is not None, len(data["rings"]),
+                         -abs(n-frames[len(frames)//2]["sourceFrame"]))
+                if score > best:
+                    still, best = rendered, score
+    finally:
+        capture.release()
+    if still is None or not cv2.imwrite(str(preview), still):
+        raise RuntimeError(f"Could not write {preview}.")
+    if not stills_only:
+        small = output / "nba-tactical-tracker-imessage.mp4"
+        max_rate = min(4_000_000, int(8_500_000*8*tracks["fps"]/len(frames)))
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(master),
+            "-vf", "scale=1280:720", "-an", "-c:v", "libx264", "-preset", "medium", "-threads", "4",
+            "-crf", "22", "-maxrate", str(max_rate), "-bufsize", str(min(max_rate, 2_000_000)),
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(small),
+        ], check=True)
+        if small.stat().st_size >= 10_000_000:
+            small.unlink()
+            raise RuntimeError("The iMessage copy exceeded 10 MB.")
+
+
 if __name__ == "__main__":
     args = arguments(with_render=True)
     args.out.mkdir(parents=True, exist_ok=True)
     dataset = args.out / "tracks.json"
     profile = json.loads(args.profile.read_text())
+    court = Court(profile["teams"]) if profile.get("sport") == "basketball" else None
+    if court is not None and args.layout not in (None, "broadcast"):
+        raise SystemExit("Basketball only supports the broadcast layout.")
     tracks = (json.loads(dataset.read_text()) if args.reuse_tracks else
               make_tracks(args.clip, profile, dataset,
-                          args.weights or args.out / "yolo11n.pt", args.imgsz, args.threads))
-    render(args.clip, tracks, args.out, square=not args.no_square, stills_only=args.stills_only,
-           layout=args.layout or profile.get("layout", "dashboard"), show_control=profile.get("showControl", True),
-           square_focus=profile.get("squareFocus", ()), broadcast_ball=profile.get("broadcastBall", ()),
-           broadcast_possession_team=profile.get("broadcastPossessionTeam"),
-           broadcast_formation=profile.get("broadcastFormation"))
+                          args.weights or args.out / "yolo11n.pt", args.imgsz, args.threads, court=court))
+    if court is not None:
+        if tracks.get("pitchSize") != list(court.size):
+            raise SystemExit("The cached tracks were not produced for an NBA court.")
+        render_basketball(args.clip, tracks, args.out, profile, court, stills_only=args.stills_only)
+    else:
+        render(args.clip, tracks, args.out, square=not args.no_square, stills_only=args.stills_only,
+               layout=args.layout or profile.get("layout", "dashboard"), show_control=profile.get("showControl", True),
+               square_focus=profile.get("squareFocus", ()), broadcast_ball=profile.get("broadcastBall", ()),
+               broadcast_possession_team=profile.get("broadcastPossessionTeam"),
+               broadcast_formation=profile.get("broadcastFormation"))
     print(f"Wrote deliverables to {args.out.resolve()}", flush=True)

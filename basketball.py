@@ -1,0 +1,252 @@
+from collections import Counter, defaultdict
+
+import cv2
+import numpy as np
+
+from broadcast_tracks import broadcast_rings
+from pitch import arc, project
+from tactics import broadcast_ball, broadcast_sequence
+from visuals import bgr, broadcast_label, fill_frame
+
+
+class Court:
+    size = (94, 50)
+
+    def __init__(self, teams):
+        if len(teams) != 2:
+            raise ValueError("Basketball requires exactly two team profiles.")
+        self.colors = {team: bgr(config["color"]) for team, config in teams.items()}
+        self.teams = teams
+        self.lines = court_lines()
+
+    def contains(self, point, margin=0):
+        x, y = point
+        return -margin <= x <= self.size[0]+margin and -margin <= y <= self.size[1]+margin
+
+    def jersey(self, frame, bounds):
+        x, y, right, bottom = bounds
+        w, h = right-x, bottom-y
+        left, right = max(0, int(x+.30*w)), int(x+.70*w)
+        torso = frame[max(0, int(y+.23*h)):int(y+.52*h), left:right]
+        shorts = frame[max(0, int(y+.53*h)):int(y+.72*h), left:right]
+        if not torso.size or not shorts.size:
+            return "unknown"
+        torso = cv2.cvtColor(torso, cv2.COLOR_BGR2HSV)
+        shorts = cv2.cvtColor(shorts, cv2.COLOR_BGR2HSV)
+        scores = []
+        for team, config in self.teams.items():
+            score = color_fraction(torso, config["jerseyHSV"])
+            if config.get("shortsHSV") and color_fraction(shorts, config["shortsHSV"]) < config.get("shortsMin", .20):
+                score = 0
+            if config.get("accentHSV"):
+                accent = max(color_fraction(torso, config["accentHSV"]), color_fraction(shorts, config["accentHSV"]))
+                if accent < config.get("accentMin", .04):
+                    score = 0
+            scores.append((score, team))
+        (second, _), (best, team) = sorted(scores)
+        return team if best >= self.teams[team].get("jerseyMin", .35) and best-second >= .12 else "unknown"
+
+
+def color_fraction(hsv, ranges):
+    selected = np.zeros(hsv.shape[:2], np.uint8)
+    for lo, hi in ranges:
+        selected |= cv2.inRange(hsv, tuple(lo), tuple(hi))
+    return np.mean(selected != 0)
+
+
+def stabilize_court_teams(frames):
+    histories = defaultdict(list)
+    for n, frame in enumerate(frames):
+        for player in frame["people"]:
+            histories[player["id"]].append((n, player))
+    for ident, history in histories.items():
+        labels = []
+        for i, (n, _) in enumerate(history):
+            nearby = Counter(p["team"] for k, p in history[max(0, i-8):i+9]
+                             if abs(n-k) <= 10 and p["team"] != "unknown")
+            ranks = nearby.most_common(2)
+            runner_up = ranks[1][1] if len(ranks) > 1 else 0
+            labels.append(ranks[0][0] if ranks and ranks[0][1] >= runner_up+2 else None)
+        previous = next((team for team in labels if team is not None), "unknown")
+        segment = 0
+        for (_, player), team in zip(history, labels):
+            if team is not None and team != previous:
+                previous, segment = team, segment+1
+            player["team"] = previous
+            player["id"] = f"{ident}.{segment}" if segment else ident
+
+
+def court_lines():
+    lines = [[(0, 0), (94, 0), (94, 50), (0, 50), (0, 0)], [(47, 0), (47, 50)],
+             arc(47, 25, 6, 0, 2*np.pi)]
+    corner_angle = np.arcsin(22/23.75)
+    corner_depth = 5.25 + 23.75*np.cos(corner_angle)
+    for transform in (lambda x: x, lambda x: 94-x):
+        for coords in (
+            [(0, 17), (19, 17), (19, 33), (0, 33)],
+            arc(19, 25, 6, 0, 2*np.pi),
+            arc(5.25, 25, 4, -np.pi/2, np.pi/2),
+            [(0, 3), (corner_depth, 3)],
+            arc(5.25, 25, 23.75, -corner_angle, corner_angle),
+            [(corner_depth, 47), (0, 47)],
+        ):
+            lines.append([(transform(x), y) for x, y in coords])
+    return lines
+
+
+def lane_clearance(start, end, defenders):
+    start, end = np.asarray(start), np.asarray(end)
+    segment = end-start
+    length2 = segment @ segment
+    if not length2 or not defenders:
+        return 0.
+    offsets = np.asarray(defenders)-start
+    t = np.clip(offsets @ segment/length2, 0, 1)
+    return float(np.linalg.norm(offsets-t[:, None]*segment, axis=1).min())
+
+
+def analyze_possession(roster, offense, handler):
+    attack = {key: ring["pitch"] for key, ring in roster.items() if ring["team"] == offense}
+    defense = {key: ring["pitch"] for key, ring in roster.items() if ring["team"] != offense}
+    hull = (cv2.convexHull(np.asarray(list(attack.values()), np.float32)).reshape(-1, 2)
+            if len(attack) >= 3 else None)
+    area = cv2.contourArea(hull) if hull is not None else 0
+    spacing = dict(hull=hull, area=area) if area else None
+    contest = lane = None
+    if handler in attack and defense:
+        start = np.asarray(attack[handler])
+        distance, defender = min((float(np.linalg.norm(start-p)), key) for key, p in defense.items())
+        contest = (handler, defender, distance)
+        candidates = [(lane_clearance(start, p, list(defense.values())), key)
+                      for key, p in attack.items() if key != handler and np.linalg.norm(start-p) >= 8]
+        clearance, target = max(candidates, default=(0, None))
+        if clearance >= 3.5:
+            lane = (handler, target)
+    return spacing, contest, lane
+
+
+def handler_at(roster, ball, offense, previous=None):
+    if ball is None:
+        return None
+    candidates = []
+    for ident, ring in roster.items():
+        if offense is not None and offense != ring["team"]:
+            continue
+        x, y = ring["center"]
+        h = ring["height"]
+        bx, by = ball
+        if h and -.17 <= (y-by)/h <= 1.16:
+            distance = np.hypot((x-bx)/h, .5*((y-by)/h-.50))
+            if distance < .49:
+                candidates.append((distance - (.10 if ident == previous else 0), ident))
+    return min(candidates, default=(0, None))[1]
+
+
+def basketball_frames(tracks, profile, court):
+    frames, fps = tracks["frames"], tracks["fps"]
+    if not frames or not broadcast_sequence(frames):
+        raise ValueError("Basketball requires one contiguous wide-angle shot.")
+    player_frames = [{**frame, "people": [
+        p for p in frame["people"] if p["team"] in court.teams and p["pitch"] is not None
+    ]} for frame in frames]
+    rings = broadcast_rings(player_frames, fps)
+    balls = broadcast_ball(frames, profile.get("broadcastBall", ()), fps)
+    offense = profile.get("possessionTeam")
+    if offense is not None and offense not in court.teams:
+        raise ValueError("possessionTeam must be a configured team.")
+    previous = None
+    trail = []
+    flight_start = profile.get("shotRelease")
+    for frame, ball, roster in zip(frames, balls, rings):
+        active = {key: p for key, p in roster.items() if p["pitch"] is not None and p["alpha"] >= .5}
+        in_flight = flight_start is not None and frame["sourceFrame"]/fps >= flight_start
+        previous = None if in_flight else handler_at(active, ball, offense, previous)
+        attacking = offense or (active[previous]["team"] if previous is not None else None)
+        spacing, contest, lane = analyze_possession(active, attacking, previous)
+        if ball is None:
+            trail.clear()
+        else:
+            trail.append(ball)
+            trail = trail[-max(2, round(fps*.20)):]
+        yield dict(projection=frame["projection"], rings=roster, spacing=spacing, contest=contest,
+                   lane=lane, trail=tuple(trail), attack=attacking)
+
+
+INK = (25, 27, 24)
+GOLD = (129, 222, 255)
+WHITE = (251, 250, 241)
+
+
+def pixels(points):
+    return np.rint(points).astype(np.int32)
+
+
+def draw_basketball(frame, data, court, title):
+    shot = frame.copy()
+    height, width = shot.shape[:2]
+    scale = height/1080
+    h = np.asarray(data["projection"]) if data["projection"] is not None else None
+    rings = data["rings"]
+    line_width = max(1, round(2*scale))
+    label_scale = max(.42, .57*scale)
+    occupied = []
+
+    def label(anchor, message, color=GOLD, **kwargs):
+        broadcast_label(shot, anchor, message, color, scale=label_scale, occupied=occupied, **kwargs)
+
+    shade = shot.copy()
+    spacing = data["spacing"]
+    if h is not None and spacing:
+        poly = pixels(project(h, spacing["hull"]))
+        color = court.colors[data["attack"]]
+        cv2.fillConvexPoly(shade, poly, color, cv2.LINE_AA)
+        cv2.addWeighted(shade, .11, shot, .89, 0, dst=shot)
+        cv2.polylines(shot, [poly], True, color, line_width, cv2.LINE_AA)
+    if h is not None:
+        markings = shot.copy()
+        for line in court.lines:
+            path = project(h, line)
+            if np.isfinite(path).all() and np.abs(path).max() < 32767:
+                cv2.polylines(markings, [pixels(path)], False, WHITE, line_width, cv2.LINE_AA)
+        cv2.addWeighted(markings, .14, shot, .86, 0, dst=shot)
+
+    if data["lane"]:
+        start, end = (np.asarray(rings[key]["center"]) for key in data["lane"])
+        for t in np.linspace(.16, .82, 8):
+            cv2.line(shot, tuple(pixels(start+t*(end-start))), tuple(pixels(start+(t+.044)*(end-start))),
+                     GOLD, line_width, cv2.LINE_AA)
+        label(.56*start+.44*end, "OPEN LANE", below=True)
+    if data["contest"]:
+        handler, defender, distance = data["contest"]
+        start, end = (pixels(rings[key]["center"]) for key in (handler, defender))
+        cv2.line(shot, start, end, INK, line_width+2, cv2.LINE_AA)
+        cv2.line(shot, start, end, WHITE, line_width, cv2.LINE_AA)
+        metric = "CONTEST" if distance <= 8 else "NEAREST DEFENDER"
+        label((start+end)*.5, f"{metric}  {distance:.1f} FT", WHITE, below=True)
+
+    for ring in rings.values():
+        x, y = pixels(ring["center"])
+        radius = max(round(10*scale), round(ring["height"]*.22))
+        axes = (radius, max(2, round(radius*.29)))
+        pad = radius+line_width+4
+        x0, x1, y0, y1 = max(x-pad, 0), min(x+pad, width), max(y-pad, 0), min(y+pad, height)
+        if x0 >= x1 or y0 >= y1:
+            continue
+        area = shot[y0:y1, x0:x1]
+        layer = area.copy()
+        feet = (x-x0, y-y0)
+        cv2.ellipse(layer, feet, axes, 0, 0, 360, INK, line_width+3, cv2.LINE_AA)
+        cv2.ellipse(layer, feet, axes, 0, 0, 360, court.colors[ring["team"]], line_width, cv2.LINE_AA)
+        cv2.addWeighted(layer, ring["alpha"], area, 1-ring["alpha"], 0, dst=area)
+
+    if data["trail"]:
+        trail = pixels(data["trail"])
+        if len(trail) > 1:
+            cv2.polylines(shot, [trail], False, GOLD, line_width, cv2.LINE_AA)
+        cv2.circle(shot, trail[-1], max(4, round(8*scale)), GOLD, line_width, cv2.LINE_AA)
+    label((width*.50, height*.038), title, WHITE, below=True)
+    if spacing:
+        count = sum(r["team"] == data["attack"] and r["alpha"] >= .5 for r in rings.values())
+        label((width*.50, height*.077), f"{data['attack'].upper()} SPACING   {spacing['area']:.0f} SQ FT  /  {count} VISIBLE",
+              court.colors[data["attack"]], below=True)
+    return fill_frame(shot, 1920, 1080)

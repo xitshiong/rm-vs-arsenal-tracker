@@ -1,0 +1,72 @@
+import unittest
+
+import cv2
+import numpy as np
+
+from basketball import (Court, analyze_possession, basketball_frames, court_lines, handler_at,
+                        lane_clearance, stabilize_court_teams)
+from pitch import initial_projection, project
+
+
+TEAMS = {
+    "home": {"color": "#5bffbe", "jerseyHSV": [[[38, 65, 45], [92, 255, 215]]]},
+    "away": {"color": "#ffc469", "jerseyHSV": [[[0, 0, 160], [179, 48, 255]]]},
+}
+
+
+def player(team, pitch, center=(30, 80)):
+    return dict(team=team, pitch=pitch, center=center, height=50)
+
+
+class BasketballTests(unittest.TestCase):
+    def test_court_projection_and_bounds(self):
+        court = Court(TEAMS)
+        corners = court_lines()[0][:-1]
+        self.assertEqual(corners, [(0, 0), (94, 0), (94, 50), (0, 50)])
+        expected = [(120, 90), (600, 100), (710, 450), (30, 420)]
+        anchors = [(*court, *pixel) for court, pixel in zip(corners, expected)]
+        h, inliers = initial_projection(anchors, (960, 540), (960, 540))
+        self.assertEqual(inliers, 4)
+        np.testing.assert_allclose(project(h, corners), expected, atol=1e-4)
+        self.assertTrue(court.contains((94, 50)))
+        self.assertFalse(court.contains((94.1, 50)))
+
+    def test_jersey_leaves_official_unassigned(self):
+        court = Court(TEAMS)
+        for hsv, expected in (((60, 165, 110), "home"), ((0, 0, 220), "away"), ((0, 0, 115), "unknown")):
+            frame = cv2.cvtColor(np.full((100, 60, 3), hsv, np.uint8), cv2.COLOR_HSV2BGR)
+            self.assertEqual(court.jersey(frame, (10, 0, 50, 100)), expected)
+
+    def test_spacing_contest_and_lane(self):
+        roster = {"h": player("home", [0, 0]), "a": player("home", [10, 0]), "b": player("home", [0, 20]),
+                  "x": player("away", [4, 1]), "y": player("away", [12, 2])}
+        spacing, contest, lane = analyze_possession(roster, "home", "h")
+        self.assertEqual(spacing["area"], 100)
+        self.assertEqual(contest, ("h", "x", np.sqrt(17)))
+        self.assertEqual(lane, ("h", "b"))
+        self.assertEqual(lane_clearance((0, 0), (10, 0), [(20, 0), (3, 0)]), 0)
+        self.assertIsNone(analyze_possession(roster, "home", None)[1])
+
+    def test_screen_ball_is_not_assigned_during_a_high_shot(self):
+        roster = {"h": player("home", [10, 10]), "d": player("away", [20, 11], center=(68, 80))}
+        self.assertEqual(handler_at(roster, (30, 50), "home"), "h")
+        self.assertIsNone(handler_at(roster, (30, 5), "home", "h"))
+        self.assertIsNone(handler_at(roster, (69, 50), "home"))
+
+    def test_sustained_team_change_splits_an_id_switch(self):
+        labels = ["unknown"] + ["home"]*20 + ["away"]*20
+        frames = [{"people": [{"id": "a", "team": team}]} for team in labels]
+        stabilize_court_teams(frames)
+        self.assertEqual(frames[0]["people"][0], {"id": "a", "team": "home"})
+        self.assertEqual(frames[-1]["people"][0], {"id": "a.1", "team": "away"})
+
+    def test_frame_zero_rings_and_bench_filter(self):
+        frames = [dict(sourceFrame=n, shot=0, projection=np.eye(3).tolist(), ball=None, people=[
+            {"id": "a", "box": [30, 30, 60, 80], "team": "home", "pitch": [45, 25]},
+            {"id": "b", "box": [60, 30, 90, 80], "team": "away", "pitch": None},
+            {"id": "c", "box": [90, 30, 120, 80], "team": "unknown", "pitch": [65, 25]},
+        ]) for n in range(15)]
+        overlays = list(basketball_frames(dict(frames=frames, fps=30), {}, Court(TEAMS)))
+        self.assertEqual(set(overlays[0]["rings"]), {"a"})
+        self.assertEqual(overlays[0]["rings"]["a"]["alpha"], 1)
+        self.assertEqual(overlays[0]["rings"]["a"]["center"], (45, 79))
