@@ -46,13 +46,13 @@ def near_grass(mask, point):
     return bool(region.size and np.mean(region) >= 44)
 
 
-def ball_detections(boxes, ground, mask, bounds=on_pitch):
+def ball_detections(boxes, ground, mask, bounds=on_pitch, *, margin=1):
     choices = []
     for x, y, u, v, score, _ in boxes.data:
         point = ((x + u) / 2, (y + v) / 2)
         if not (3 <= u-x <= 28 and 3 <= v-y <= 28):
             continue
-        if (ground is not None and bounds(project(ground, [point])[0], 1)
+        if (ground is not None and bounds(project(ground, [point])[0], margin)
                 and (mask is None or near_grass(mask, point))):
             choices.append((float(score), [float(i) for i in point]))
     return choices
@@ -121,7 +121,8 @@ def process_shot(model, frames, matrices, shot_index, kits, imgsz, *, last_detec
         result.append({
             "projection": projection.tolist() if projection is not None else None,
             "people": observations, "ball": None,
-            "candidates": ball_detections(boxes[boxes.cls == 32], ground, mask, bounds),
+            "candidates": ball_detections(boxes[boxes.cls == 32], ground, mask, bounds,
+                                          margin=1 if court is None else 3),
         })
         if last_detections is not None and index == len(matrices)-1:
             tracked = iter(track_ids.get(i) for i in range(sum(keep)))

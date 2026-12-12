@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 import unittest
 
 import cv2
@@ -6,6 +7,7 @@ import numpy as np
 from basketball import (Court, analyze_possession, basketball_frames, basketball_still_score,
                         court_lines, handler_at, help_defense, lane_clearance, stabilize_court_teams)
 from pitch import initial_projection, project
+from track import ball_detections
 
 
 TEAMS = {
@@ -79,6 +81,14 @@ class BasketballTests(unittest.TestCase):
         self.assertEqual([r["trail"][-1] for r in overlays], [(200, 50), (150, 30), (100, 10)])
         automatic = next(basketball_frames(tracks, {"sourceSize": [800, 400]}, Court(TEAMS)))
         self.assertEqual(automatic["trail"], ([4, 5],))
+
+    def test_basketball_ball_margin_preserves_borderline_airborne_candidate(self):
+        court = Court(TEAMS)
+        boxes = SimpleNamespace(data=[[955, 71, 963, 79, .8, 32], [955, 52, 963, 60, .9, 32]])
+        ground = np.array([[.05, 0, 0], [0, .1, -10], [0, 0, 1]])
+        self.assertEqual(ball_detections(boxes, ground, None, court.contains), [])
+        self.assertEqual(ball_detections(boxes, ground, None, court.contains, margin=3),
+                         [(.8, [959., 75.])])
 
     def test_sustained_team_change_splits_an_id_switch(self):
         labels = ["unknown"] + ["home"]*20 + ["away"]*20
