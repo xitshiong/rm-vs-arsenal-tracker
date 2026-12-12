@@ -3,8 +3,8 @@ import unittest
 import cv2
 import numpy as np
 
-from basketball import (Court, analyze_possession, basketball_frames, court_lines, handler_at,
-                        lane_clearance, stabilize_court_teams)
+from basketball import (Court, analyze_possession, basketball_frames, basketball_still_score,
+                        court_lines, handler_at, help_defense, lane_clearance, stabilize_court_teams)
 from pitch import initial_projection, project
 
 
@@ -47,6 +47,21 @@ class BasketballTests(unittest.TestCase):
         self.assertEqual(lane_clearance((0, 0), (10, 0), [(20, 0), (3, 0)]), 0)
         self.assertIsNone(analyze_possession(roster, "home", None)[1])
 
+    def test_help_defender_is_nearest_other_defender(self):
+        roster = {"h": player("home", [1, 1]), "a": player("home", [2, 2]),
+                  "primary": player("away", [4, 1]), "help": player("away", [1, 7]),
+                  "far": player("away", [1, 12])}
+        _, contest, _ = analyze_possession(roster, "home", "h")
+        self.assertEqual(help_defense(roster, contest), ("h", "help", 6))
+        self.assertIsNone(help_defense(roster, None))
+        self.assertIsNone(help_defense({k: roster[k] for k in ("h", "primary")}, contest))
+
+    def test_still_prefers_distinct_foot_positions(self):
+        first = player("home", [1, 1])
+        crowded = dict(rings={"h": first, "a": player("away", [2, 2])}, help=True, lane=True)
+        separate = {**crowded, "rings": {**crowded["rings"], "a": player("away", [2, 2], (60, 80))}}
+        self.assertGreater(basketball_still_score(separate), basketball_still_score(crowded))
+
     def test_screen_ball_is_not_assigned_during_a_high_shot(self):
         roster = {"h": player("home", [10, 10]), "d": player("away", [20, 11], center=(68, 80))}
         self.assertEqual(handler_at(roster, (30, 50), "home"), "h")
@@ -70,3 +85,25 @@ class BasketballTests(unittest.TestCase):
         self.assertEqual(set(overlays[0]["rings"]), {"a"})
         self.assertEqual(overlays[0]["rings"]["a"]["alpha"], 1)
         self.assertEqual(overlays[0]["rings"]["a"]["center"], (45, 79))
+
+    def test_reviewed_roster_interpolates_without_detector_or_referee(self):
+        home = [f"h{i}" for i in range(5)]
+        away = [f"a{i}" for i in range(5)]
+        initial = [[10+5*i, 20] for i in range(10)]
+        final = [[20+5*i, 20] for i in range(9)] + [[-2, 20]]
+        profile = {"possessionTeam": "home", "possessionPlayer": "h0", "shotRelease": .2,
+                   "playerFeet": {"size": [100, 50], "teams": {"home": home, "away": away},
+                                  "frames": [[0, *initial], [12, *final]]}}
+        frames = [dict(sourceFrame=0+n, shot=0, projection=np.diag([2, 2, 1]).tolist(), ball=None,
+                       people=[{"id": "official", "team": "away", "pitch": [20, 20]}] if n == 0 else [])
+                  for n in range(13)]
+        overlays = list(basketball_frames(dict(frames=frames, fps=30, sourceSize=[200, 100]),
+                                          profile, Court(TEAMS)))
+        for n in (0, 6):
+            self.assertEqual(set(overlays[n]["rings"]), set(home+away))
+            self.assertEqual(overlays[n]["rings"]["h0"]["alpha"], 1)
+        self.assertEqual(overlays[6]["rings"]["h0"]["center"], (30, 40))
+        np.testing.assert_allclose(overlays[6]["rings"]["h0"]["pitch"], [15, 20])
+        self.assertNotIn("a4", overlays[-1]["rings"])
+        self.assertEqual(overlays[0]["help"][0], "h0")
+        self.assertIsNone(overlays[6]["help"])

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import cv2
 
-from basketball import Court, basketball_frames, draw_basketball
+from basketball import Court, basketball_frames, basketball_still_score, draw_basketball
 from formation import add_formation
 from passing_analysis import add_passing_analysis
 from pitch import pitch_lines
@@ -171,7 +171,7 @@ def render_basketball(clip, tracks, output, profile, court, *, stills_only=False
     preview = output / "frame-basketball.png"
     title = profile.get("subtitle", "NBA  /  POSSESSION BREAKDOWN")
     options = basketball_frames(tracks, profile, court)
-    best = (-1, -1, -1, -1)
+    best = None
     still = None
     try:
         crop = tracks.get("crop")
@@ -185,9 +185,8 @@ def render_basketball(clip, tracks, output, profile, court, *, stills_only=False
                 rendered = draw_basketball(frame, data, court, title)
                 if stream is not None:
                     stream.write(rendered.tobytes())
-                score = (data["contest"] is not None, data["lane"] is not None, len(data["rings"]),
-                         -abs(n-frames[len(frames)//2]["sourceFrame"]))
-                if score > best:
+                score = basketball_still_score(data)
+                if best is None or score > best:
                     still, best = rendered, score
     finally:
         capture.release()

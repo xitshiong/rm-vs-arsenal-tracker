@@ -51,7 +51,7 @@ The showcase uses the same weights and `--imgsz` as the tracking run. Its full-s
 
 ## NBA broadcast cut
 
-The offline basketball mode uses the same local-video workflow and renders the broadcast full-screen. Team-colored foot rings identify visible players; the spacing outline reports the convex-hull area of the visible offense. The contest line reports the handler's distance to the nearest visible defender, and a dashed lane highlights a teammate with at least 3.5 ft of estimated passing clearance.
+The offline basketball mode uses the same local-video workflow and renders the broadcast full-screen. Team-colored foot rings identify visible players; the spacing outline reports the convex-hull area of the visible offense. The contest line reports the handler's distance to the nearest visible defender. The help arrow shows the gap to the next-nearest defender as a possible rotation, not a confirmed assignment. A dashed lane highlights a teammate with at least 3.5 ft of estimated passing clearance.
 
 The included [NBA Cup profile](nba-cup-profile.json) is calibrated to the Prime Video feed in ESPN's [Spurs–Celtics game highlights](https://www.espn.com/nba/video/_/gameId/401909456) from the December 11, 2026 final. Save the highlight reel locally as `cup-final-highlights.mp4`, then extract the calibrated excerpt and render:
 
@@ -64,6 +64,8 @@ python run.py --clip outputs/nba/nba-cup-source.mp4 --profile nba-cup-profile.js
 ```
 
 The outputs are `nba-tactical-tracker.mp4` (1080p), `nba-tactical-tracker-imessage.mp4` (720p, checked against a 10 MB limit), `frame-basketball.png`, and `tracks.json`. Footage and renders are not included.
+
+The included profile uses reviewed `playerFeet` keyframes for its ten-player lineup, rather than detector boxes. Each row starts with the frame index relative to the shot, followed by foot positions in the configured reference image size and roster order. Between keyframes, tracks interpolate through occlusion; positions beyond the picture are not drawn. `possessionPlayer` identifies the reviewed ball handler up to the shot release. These annotations are specific to this excerpt, which cuts to other camera angles on either side.
 
 For another possession, use `"sport": "basketball"`, configure two teams' jersey HSV ranges and display colors, and mark at least four well-spread court anchors in feet on a reference frame. The full court is 94 × 50 ft. Optional `shortsHSV` and `accentHSV` checks help separate officials; the court boundary filters bench detections. Set `possessionTeam` for a known offense, and use `broadcastBall` (source seconds and cropped source pixels) for hand-checked ball positions where detections are unreliable. Set `shotRelease` to stop inferring a ball handler after a known release. Ball locations stay in screen space; contest and spacing estimates use projected feet, not airborne ball coordinates or off-camera players.
 

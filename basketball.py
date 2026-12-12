@@ -1,4 +1,5 @@
 from collections import Counter, defaultdict
+from itertools import combinations
 
 import cv2
 import numpy as np
@@ -142,25 +143,81 @@ def handler_at(roster, ball, offense, previous=None):
     return min(candidates, default=(0, None))[1]
 
 
+def help_defense(roster, contest):
+    if contest is None:
+        return None
+    handler, primary, _ = contest
+    driver = roster[handler]
+    options = [(float(np.linalg.norm(np.subtract(driver["pitch"], ring["pitch"]))), key)
+               for key, ring in roster.items() if key != primary and ring["team"] != driver["team"]]
+    if options:
+        gap, helper = min(options)
+        return handler, helper, gap
+    return None
+
+
+def reviewed_rings(frames, source_size, review, court):
+    width, height = source_size
+    ref_width, ref_height = review["size"]
+    teams = review["teams"]
+    roster = [(ident, team) for team, players in teams.items() for ident in players]
+    if (set(teams) != set(court.teams) or any(len(players) != 5 for players in teams.values())
+            or len({ident for ident, _ in roster}) != 10):
+        raise ValueError("Reviewed feet require five distinct players per team.")
+    samples = review["frames"]
+    ns = [row[0] for row in samples]
+    if (not ns or ns[0] != 0 or ns[-1] != len(frames)-1
+            or any(a >= b for a, b in zip(ns, ns[1:]))):
+        raise ValueError("Reviewed feet must cover the shot in increasing frame order.")
+    feet = np.asarray([row[1:] for row in samples], dtype=float)
+    if feet.shape != (len(ns), len(roster), 2) or not np.isfinite(feet).all():
+        raise ValueError("Each reviewed frame needs one finite foot point per player.")
+    span = np.arange(len(frames))
+    dense = np.stack([np.interp(span, ns, axis) for axis in feet.reshape(len(ns), -1).T],
+                     axis=1).reshape(len(frames), len(roster), 2)
+    dense[1:-1] = (.20*dense[:-2] + .60*dense[1:-1] + .20*dense[2:])
+    for i, frame in enumerate(frames):
+        ground = np.linalg.inv(frame["projection"]) if frame["projection"] is not None else None
+        rings = {}
+        for j, (ident, team) in enumerate(roster):
+            x, y = dense[i, j]
+            center = x*width/ref_width, y*height/ref_height
+            if not (0 <= center[0] < width and 0 <= center[1] < height):
+                continue
+            pitch = project(ground, [center])[0] if ground is not None else None
+            rings[ident] = dict(team=team, center=center, height=(.055+.34*y/ref_height)*height,
+                                alpha=1, pitch=pitch if pitch is not None and court.contains(pitch, 2) else None)
+        yield rings
+
+
 def basketball_frames(tracks, profile, court):
     frames, fps = tracks["frames"], tracks["fps"]
     if not frames or not broadcast_sequence(frames):
         raise ValueError("Basketball requires one contiguous wide-angle shot.")
-    player_frames = [{**frame, "people": [
-        p for p in frame["people"] if p["team"] in court.teams and p["pitch"] is not None
-    ]} for frame in frames]
-    rings = broadcast_rings(player_frames, fps)
+    if review := profile.get("playerFeet"):
+        rings = reviewed_rings(frames, tracks["sourceSize"], review, court)
+    else:
+        player_frames = [{**frame, "people": [
+            p for p in frame["people"] if p["team"] in court.teams and p["pitch"] is not None
+        ]} for frame in frames]
+        rings = broadcast_rings(player_frames, fps)
     balls = broadcast_ball(frames, profile.get("broadcastBall", ()), fps)
     offense = profile.get("possessionTeam")
     if offense is not None and offense not in court.teams:
         raise ValueError("possessionTeam must be a configured team.")
     previous = None
+    driver = profile.get("possessionPlayer")
     trail = []
     flight_start = profile.get("shotRelease")
     for frame, ball, roster in zip(frames, balls, rings):
         active = {key: p for key, p in roster.items() if p["pitch"] is not None and p["alpha"] >= .5}
         in_flight = flight_start is not None and frame["sourceFrame"]/fps >= flight_start
-        previous = None if in_flight else handler_at(active, ball, offense, previous)
+        if in_flight:
+            previous = None
+        elif driver is not None:
+            previous = driver if driver in active else None
+        else:
+            previous = handler_at(active, ball, offense, previous)
         attacking = offense or (active[previous]["team"] if previous is not None else None)
         spacing, contest, lane = analyze_possession(active, attacking, previous)
         if ball is None:
@@ -169,16 +226,27 @@ def basketball_frames(tracks, profile, court):
             trail.append(ball)
             trail = trail[-max(2, round(fps*.20)):]
         yield dict(projection=frame["projection"], rings=roster, spacing=spacing, contest=contest,
-                   lane=lane, trail=tuple(trail), attack=attacking)
+                   lane=lane, help=help_defense(active, contest), trail=tuple(trail), attack=attacking)
 
 
 INK = (25, 27, 24)
 GOLD = (129, 222, 255)
 WHITE = (251, 250, 241)
+HELP = (255, 198, 141)
 
 
 def pixels(points):
     return np.rint(points).astype(np.int32)
+
+
+def basketball_still_score(data):
+    rings = list(data["rings"].values())
+    separation = min(
+        (np.hypot(.35*(a["center"][0]-b["center"][0]), a["center"][1]-b["center"][1])
+         / max(1, a["height"]+b["height"]) for a, b in combinations(rings, 2)),
+        default=0,
+    )
+    return len(rings), data["help"] is not None, data["lane"] is not None, separation
 
 
 def draw_basketball(frame, data, court, title):
@@ -189,7 +257,12 @@ def draw_basketball(frame, data, court, title):
     rings = data["rings"]
     line_width = max(1, round(2*scale))
     label_scale = max(.42, .57*scale)
+    ring_sizes = {key: max(round(10*scale), round(ring["height"]*.15)) for key, ring in rings.items()}
     occupied = []
+    for key, ring in rings.items():
+        x, y = ring["center"]
+        radius = ring_sizes[key]
+        occupied.append((x-radius, y-radius*.29, x+radius, y+radius*.29))
 
     def label(anchor, message, color=GOLD, **kwargs):
         broadcast_label(shot, anchor, message, color, scale=label_scale, occupied=occupied, **kwargs)
@@ -222,11 +295,18 @@ def draw_basketball(frame, data, court, title):
         cv2.line(shot, start, end, INK, line_width+2, cv2.LINE_AA)
         cv2.line(shot, start, end, WHITE, line_width, cv2.LINE_AA)
         metric = "CONTEST" if distance <= 8 else "NEAREST DEFENDER"
-        label((start+end)*.5, f"{metric}  {distance:.1f} FT", WHITE, below=True)
+        label((start+end)*.5 + (0, 18*scale), f"{metric}  {distance:.1f} FT", WHITE, below=True)
+    if data["help"]:
+        handler, helper, gap = data["help"]
+        start, end = (np.asarray(rings[key]["center"]) for key in (helper, handler))
+        origin, target = pixels(start+.13*(end-start)), pixels(start+.80*(end-start))
+        cv2.arrowedLine(shot, origin, target, INK, line_width+2, cv2.LINE_AA, tipLength=.10)
+        cv2.arrowedLine(shot, origin, target, HELP, line_width, cv2.LINE_AA, tipLength=.10)
+        label(.75*start+.25*end, f"HELP GAP  {gap:.1f} FT", HELP, below=False)
 
-    for ring in rings.values():
+    for key, ring in rings.items():
         x, y = pixels(ring["center"])
-        radius = max(round(10*scale), round(ring["height"]*.22))
+        radius = ring_sizes[key]
         axes = (radius, max(2, round(radius*.29)))
         pad = radius+line_width+4
         x0, x1, y0, y1 = max(x-pad, 0), min(x+pad, width), max(y-pad, 0), min(y+pad, height)
@@ -246,7 +326,8 @@ def draw_basketball(frame, data, court, title):
         cv2.circle(shot, trail[-1], max(4, round(8*scale)), GOLD, line_width, cv2.LINE_AA)
     label((width*.50, height*.038), title, WHITE, below=True)
     if spacing:
-        count = sum(r["team"] == data["attack"] and r["alpha"] >= .5 for r in rings.values())
+        count = sum(r["team"] == data["attack"] and r["alpha"] >= .5 and r["pitch"] is not None
+                    for r in rings.values())
         label((width*.50, height*.077), f"{data['attack'].upper()} SPACING   {spacing['area']:.0f} SQ FT  /  {count} VISIBLE",
               court.colors[data["attack"]], below=True)
     return fill_frame(shot, 1920, 1080)
