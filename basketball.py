@@ -207,19 +207,12 @@ def shot_paths(frames, balls, fps, release, rim):
     fade = .45
     for frame, ball in zip(frames, balls):
         time = frame["sourceFrame"]/fps
-        projection = frame["projection"]
         if release <= time <= rim and ball is not None:
-            inverse = np.linalg.inv(projection) if projection is not None else None
-            observed.append((ball, inverse))
+            observed.append(tuple(ball))
         if not observed or time > rim+fade:
             yield None
             continue
-        path = [tuple(project(np.asarray(projection) @ inverse, [point])[0])
-                if projection is not None and inverse is not None else tuple(point)
-                for point, inverse in observed]
-        if release <= time <= rim and ball is not None:
-            path[-1] = tuple(ball)
-        yield dict(screen=path, alpha=1-max(0, time-rim)/fade, airborne=time <= rim)
+        yield dict(screen=observed.copy(), alpha=1-max(0, time-rim)/fade, airborne=time <= rim)
 
 
 def export_basketball_tracks(data):
