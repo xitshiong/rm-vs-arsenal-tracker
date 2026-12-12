@@ -200,14 +200,19 @@ def blit(canvas, content, box):
     canvas[y:y+rh, x:x+rw] = cv2.resize(content, (rw, rh), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
 
 
-def fill_frame(image, width, height, focus=.5, zoom=1):
-    ih, iw = image.shape[:2]
+def fill_frame_bounds(iw, ih, width, height, focus=.5, zoom=1):
     scale = max(width/iw, height/ih)*zoom
     w, h = round(width/scale), round(height/scale)
     x = max(0, min(iw-w, round(iw*focus-w/2)))
     y = (ih-h)//2
+    return x, y, w, h
+
+
+def fill_frame(image, width, height, focus=.5, zoom=1):
+    ih, iw = image.shape[:2]
+    x, y, w, h = fill_frame_bounds(iw, ih, width, height, focus, zoom)
     return cv2.resize(image[y:y+h, x:x+w], (width, height),
-                      interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+                      interpolation=cv2.INTER_AREA if max(width/iw, height/ih)*zoom < 1 else cv2.INTER_LINEAR)
 
 
 def broadcast_label(image, anchor, label, color, *, scale, below=False, occupied=None):

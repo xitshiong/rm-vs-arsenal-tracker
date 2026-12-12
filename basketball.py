@@ -7,7 +7,10 @@ import numpy as np
 from broadcast_tracks import broadcast_rings
 from pitch import arc, project
 from tactics import broadcast_ball, broadcast_sequence
-from visuals import bgr, broadcast_label, fill_frame
+from visuals import bgr, broadcast_label, fill_frame, fill_frame_bounds
+
+
+BROADCAST_SIZE = (1920, 1080)
 
 
 class Court:
@@ -106,13 +109,17 @@ def lane_clearance(start, end, defenders):
     return float(np.linalg.norm(offsets-t[:, None]*segment, axis=1).min())
 
 
-def analyze_possession(roster, offense, handler):
+def analyze_possession(roster, offense, handler, *, spacing_bounds=None):
     attack = {key: ring["pitch"] for key, ring in roster.items() if ring["team"] == offense}
     defense = {key: ring["pitch"] for key, ring in roster.items() if ring["team"] != offense}
-    hull = (cv2.convexHull(np.asarray(list(attack.values()), np.float32)).reshape(-1, 2)
-            if len(attack) >= 3 else None)
+    visible = list(attack.values())
+    if spacing_bounds is not None:
+        left, top, width, height = spacing_bounds
+        visible = [point for key, point in attack.items() if
+                   left <= roster[key]["center"][0] < left+width and top <= roster[key]["center"][1] < top+height]
+    hull = cv2.convexHull(np.asarray(visible, np.float32)).reshape(-1, 2) if len(visible) >= 3 else None
     area = cv2.contourArea(hull) if hull is not None else 0
-    spacing = dict(hull=hull, area=area) if area else None
+    spacing = dict(hull=hull, area=area, count=len(visible)) if area else None
     contest = lane = None
     if handler in attack and defense:
         start = np.asarray(attack[handler])
@@ -214,6 +221,8 @@ def basketball_frames(tracks, profile, court):
     driver = profile.get("possessionPlayer")
     trail = []
     flight_start = profile.get("shotRelease")
+    source_size = tracks.get("sourceSize")
+    spacing_bounds = fill_frame_bounds(*source_size, *BROADCAST_SIZE) if source_size else None
     for frame, ball, roster in zip(frames, balls, rings):
         active = {key: p for key, p in roster.items() if p["pitch"] is not None and p["alpha"] >= .5}
         in_flight = flight_start is not None and frame["sourceFrame"]/fps >= flight_start
@@ -224,7 +233,7 @@ def basketball_frames(tracks, profile, court):
         else:
             previous = handler_at(active, ball, offense, previous)
         attacking = offense or (active[previous]["team"] if previous is not None else None)
-        spacing, contest, lane = analyze_possession(active, attacking, previous)
+        spacing, contest, lane = analyze_possession(active, attacking, previous, spacing_bounds=spacing_bounds)
         if ball is None:
             trail.clear()
         else:
@@ -331,8 +340,6 @@ def draw_basketball(frame, data, court, title):
         cv2.circle(shot, trail[-1], max(4, round(8*scale)), GOLD, line_width, cv2.LINE_AA)
     label((width*.50, height*.038), title, WHITE, below=True)
     if spacing:
-        count = sum(r["team"] == data["attack"] and r["alpha"] >= .5 and r["pitch"] is not None
-                    for r in rings.values())
-        label((width*.50, height*.077), f"{data['attack'].upper()} SPACING   {spacing['area']:.0f} SQ FT  /  {count} VISIBLE",
+        label((width*.50, height*.077), f"{data['attack'].upper()} SPACING   {spacing['area']:.0f} SQ FT  /  {spacing['count']} VISIBLE",
               court.colors[data["attack"]], below=True)
-    return fill_frame(shot, 1920, 1080)
+    return fill_frame(shot, *BROADCAST_SIZE)

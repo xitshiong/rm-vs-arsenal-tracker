@@ -49,6 +49,16 @@ class BasketballTests(unittest.TestCase):
         self.assertEqual(lane_clearance((0, 0), (10, 0), [(20, 0), (3, 0)]), 0)
         self.assertIsNone(analyze_possession(roster, "home", None)[1])
 
+    def test_spacing_ignores_players_outside_broadcast_crop(self):
+        points = [(10, 150), (30, 150), (200, 150), (230, 190), (350, 110)]
+        observations = [dict(id=str(i), box=[x-3, y-10, x+3, y+1], team="home", pitch=[x/10, y/10])
+                        for i, (x, y) in enumerate(points)]
+        frames = [dict(sourceFrame=n, shot=0, projection=None, ball=None, people=observations) for n in range(6)]
+        tracks = dict(frames=frames, fps=30, sourceSize=[400, 200])
+        spacing = next(basketball_frames(tracks, {"possessionTeam": "home"}, Court(TEAMS)))["spacing"]
+        self.assertEqual(spacing["count"], 4)
+        self.assertEqual(spacing["area"], 104)
+
     def test_help_defender_is_nearest_other_defender(self):
         roster = {"h": player("home", [1, 1]), "a": player("home", [2, 2]),
                   "primary": player("away", [4, 1]), "help": player("away", [1, 7]),
