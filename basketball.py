@@ -257,7 +257,7 @@ def team_formations(roster, court, matrix):
             continue
         points = np.clip(project(ground, feet), (0, 0), court.size).astype(np.float32)
         hull = cv2.convexHull(points).reshape(-1, 2)
-        formations[team] = (project(matrix, hull), project(matrix, points))
+        formations[team] = (project(matrix, hull), feet)
     return formations
 
 

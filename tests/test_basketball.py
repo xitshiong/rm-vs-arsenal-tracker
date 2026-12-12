@@ -7,7 +7,7 @@ import numpy as np
 
 from basketball import (Court, analyze_possession, basketball_frames, basketball_still_score,
                         court_lines, draw_basketball, export_basketball_tracks, handler_at, help_defense,
-                        lane_clearance, stabilize_court_teams)
+                        lane_clearance, stabilize_court_teams, team_formations)
 from pitch import initial_projection, project
 from track import ball_detections
 
@@ -98,6 +98,15 @@ class BasketballTests(unittest.TestCase):
         hull, endpoints = data["formations"]["home"]
         self.assertEqual(set(map(tuple, hull)), set(feet[:3]))
         np.testing.assert_allclose(endpoints, feet[:3])
+
+    def test_formation_link_reaches_inbounders_ring_beyond_sideline(self):
+        court = Court(TEAMS)
+        matrix = np.array([[10., 0, 200], [0, 10, 250], [0, 0, 1]])
+        feet = [(400, 210), (600, 350), (200, 350)]
+        roster = {str(i): player("home", None, center) for i, center in enumerate(feet)}
+        hull, endpoints = team_formations(roster, court, matrix)["home"]
+        self.assertEqual(hull[:, 1].min(), 250)
+        self.assertEqual(endpoints, feet)
 
     def test_help_defender_is_nearest_other_defender(self):
         roster = {"h": player("home", [1, 1]), "a": player("home", [2, 2]),
