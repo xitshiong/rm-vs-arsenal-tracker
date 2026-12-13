@@ -350,6 +350,23 @@ def basketball_still_score(data):
             data["help"] is not None, data["lane"] is not None, separation)
 
 
+def draw_jersey_tag(shot, center, number, color, scale):
+    face = cv2.FONT_HERSHEY_DUPLEX
+    font_scale = max(.34, .42*scale)
+    weight = max(1, round(font_scale*2))
+    (text_width, text_height), descent = cv2.getTextSize(number, face, font_scale, weight)
+    (two_digits, _), _ = cv2.getTextSize("00", face, font_scale, weight)
+    pad = round(font_scale*9)
+    width = max(text_width, two_digits) + 2*pad
+    height = text_height + descent + 2*pad
+    x, y = pixels(center)
+    left, top = x-width//2, y+round(23*scale)
+    cv2.rectangle(shot, (left, top), (left+width, top+height), (24, 32, 29), -1)
+    cv2.line(shot, (left, top), (left, top+height), color, weight+1, cv2.LINE_AA)
+    cv2.putText(shot, number, (x-text_width//2, top+pad+text_height),
+                face, font_scale, (246, 251, 248), weight, cv2.LINE_AA)
+
+
 def draw_basketball(frame, data, court, title):
     shot = frame.copy()
     height, width = shot.shape[:2]
@@ -364,6 +381,8 @@ def draw_basketball(frame, data, court, title):
         x, y = ring["center"]
         radius = ring_sizes[key]
         occupied.append((x-radius, y-radius*.29, x+radius, y+radius*.29))
+        if ring["alpha"] >= .5:
+            draw_jersey_tag(shot, ring["center"], key.rsplit("-", 1)[-1], court.colors[ring["team"]], scale)
 
     def label(anchor, message, color=GOLD, **kwargs):
         broadcast_label(shot, anchor, message, color, scale=label_scale, occupied=occupied, **kwargs)
@@ -396,13 +415,6 @@ def draw_basketball(frame, data, court, title):
         cv2.ellipse(layer, feet, axes, 0, 0, 360, INK, line_width+3, cv2.LINE_AA)
         cv2.ellipse(layer, feet, axes, 0, 0, 360, court.colors[ring["team"]], line_width, cv2.LINE_AA)
         cv2.addWeighted(layer, ring["alpha"], area, 1-ring["alpha"], 0, dst=area)
-
-    for key, ring in rings.items():
-        x, y = ring["center"]
-        if ring["alpha"] >= .5:
-            broadcast_label(shot, (x, y+ring_sizes[key]*.29+4*scale), key.rsplit("-", 1)[-1],
-                            court.colors[ring["team"]], scale=max(.34, .42*scale),
-                            below=True, occupied=occupied)
 
     arc = data.get("shotArc")
     segments = []

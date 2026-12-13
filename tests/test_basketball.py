@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 import json
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -122,6 +123,21 @@ class BasketballTests(unittest.TestCase):
         crowded = dict(rings={"h": first, "a": player("away", [2, 2])}, help=True, lane=True)
         separate = {**crowded, "rings": {**crowded["rings"], "a": player("away", [2, 2], (60, 80))}}
         self.assertGreater(basketball_still_score(separate), basketball_still_score(crowded))
+
+    def test_jersey_tag_moves_with_its_ring_even_when_other_rings_are_close(self):
+        court = Court(TEAMS)
+        background = np.zeros((1080, 1920, 3), np.uint8)
+        boxes = []
+        for center, height, crowded in [((500.4, 400.4), 180, False), ((503.6, 402.6), 270, True)]:
+            rings = {"home-13": dict(team="home", center=center, height=height, alpha=1)}
+            if crowded:
+                rings["away-22"] = dict(team="away", center=(508, 431), height=180, alpha=1)
+            data = dict(rings=rings, formations={}, contest=None, help=None, trail=())
+            with patch.object(cv2, "rectangle", wraps=cv2.rectangle) as rectangle:
+                draw_basketball(background, data, court, "TEST")
+            boxes.append(np.asarray(rectangle.call_args_list[0].args[1:3]))
+            self.assertEqual(len(rectangle.call_args_list), len(rings)+1)
+        np.testing.assert_array_equal(boxes[1]-boxes[0], [[4, 3], [4, 3]])
 
     def test_screen_ball_is_not_assigned_during_a_high_shot(self):
         roster = {"h": player("home", [10, 10]), "d": player("away", [20, 11], center=(68, 80))}
