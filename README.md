@@ -49,6 +49,23 @@ The showcase uses the same weights and `--imgsz` as the tracking run. Its full-s
 - For screen recordings, set `crop` to `[x, y, width, height]` in original pixels. Set `referenceSize` and measure the anchor pixels in the **cropped** view. Update or remove clip-specific ball waypoints, possession team and formation settings.
 - Use `--reuse-tracks` to rerender against the same clip and output folder without repeating detection. Use `--layout dashboard` for an offline interactive radar or `--layout footage` for full-bleed annotations with optional freeze metadata.
 
+## 3D offside replay
+
+Freeze a selected pass frame from `tracks.json` and orbit a reconstructed pitch. The replay compares the receiver's projected foot position with the second-last visible opponent, the ball, and halfway. It marks the most goalward of those references as the active line.
+
+For the supplied Loom clip, this example reviews Madrid's inferred cutback around 8.37 s:
+
+```sh
+python track.py --clip outputs/loom/loom.mp4 --profile loom-profile.json --out outputs/loom-var
+python var_offside.py --tracks outputs/loom-var/tracks.json --profile loom-profile.json \
+  --source-frame 251 --attacker 01-06 --defending-team arsenal --goal-x 0 \
+  --include-defender 01-13 --out outputs/var
+```
+
+For another clip, select the original source frame at the pass, the receiver's track ID, the defending team, and the goal being attacked (`0` or `105`). Use `--include-defender` for an opponent not tagged with the defending team, such as the keeper in the example. The optional profile supplies manually checked ball waypoints; without them the replay uses the tracked ball. Use `--ball X Y` to override either with pitch coordinates in metres.
+
+The output folder contains a 1920 × 1080 H.264 master, a separate 1280 × 720 iMessage MP4 under 10 MB, and freeze, line-alignment, and verdict PNGs. The result is an estimated **position**, not an offside call: generic figures illustrate projected feet, not measured body pose, and missing tracks, ball depth, or an incorrect pass frame can change the result.
+
 ## Caveats
 
 - Ball detections on the Loom were unreliable. The profile interpolates hand-checked ball waypoints and limits carrier candidates to Madrid for this attack. Possession and pass timing are inferred from proximity and ball movement, not official event data.
