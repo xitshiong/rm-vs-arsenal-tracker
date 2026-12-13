@@ -70,3 +70,22 @@ class OffsideReviewTests(unittest.TestCase):
                     with self.subTest(goal_x=goal_x, step=step, subject=name):
                         x, y = Camera(review, step / 20)([point])[0]
                         self.assertTrue(95 < x < SCENE[0] - 95 and 100 < y < SCENE[1] - 54, (x, y))
+
+    def test_overlapping_source_frame_uses_receivers_shot(self):
+        tracks = {"pitchSize": [105, 68], "fps": 30, "frames": []}
+        for shot in (0, 1):
+            prefix = f"0{shot + 1}"
+            tracks["frames"].append({
+                "sourceFrame": 240, "shot": shot,
+                "projection": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                "people": [
+                    {"id": f"{prefix}-01", "team": "madrid", "pitch": [18, 40]},
+                    {"id": f"{prefix}-02", "team": "arsenal", "pitch": [2, 32]},
+                    {"id": f"{prefix}-03", "team": "arsenal", "pitch": [20, 43]},
+                ],
+                "ball": {"pitch": [26 + shot, 44]},
+            })
+        review = prepare_review(tracks, 240, "02-01", "arsenal", 0)
+        self.assertEqual(review.attacker.ident, "02-01")
+        self.assertEqual(review.defender.ident, "02-03")
+        self.assertEqual(review.ball, (27, 44))

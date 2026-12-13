@@ -57,9 +57,14 @@ def prepare_review(tracks, source_frame, attacker_id, defending_team, goal_x, *,
                    ball=None, include_defenders=()):
     if tracks["pitchSize"] != [105, 68] or goal_x not in (0, 105):
         raise ValueError("Use a 105 x 68 m pitch and a goal x of 0 or 105.")
-    frame = next((f for f in tracks["frames"] if f["sourceFrame"] == source_frame), None)
-    if frame is None or frame["projection"] is None:
+    candidates = [f for f in tracks["frames"] if f["sourceFrame"] == source_frame
+                  and f["projection"] is not None]
+    if not candidates:
         raise ValueError("Choose a calibrated source frame in tracks.json.")
+    frame = next((f for f in candidates if any(p["id"] == attacker_id and p["pitch"] is not None
+                                               for p in f["people"])), None)
+    if frame is None:
+        raise ValueError("Select a projected attacker from the other team.")
     players = tuple(Player(p["id"], p["team"], *p["pitch"]) for p in frame["people"]
                     if p["pitch"] is not None)
     roster = {p.ident: p for p in players}
