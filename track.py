@@ -7,6 +7,7 @@ from urllib.request import urlretrieve
 import cv2
 import numpy as np
 
+from basketball import Court, stabilize_court_teams
 from pitch import calibrate, grass_mask, initial_projection, on_pitch, project
 from tactics import add_tactics, breakdown_index
 
@@ -45,13 +46,14 @@ def near_grass(mask, point):
     return bool(region.size and np.mean(region) >= 44)
 
 
-def ball_detections(boxes, ground, mask):
+def ball_detections(boxes, ground, mask, bounds=on_pitch, *, margin=1):
     choices = []
     for x, y, u, v, score, _ in boxes.data:
         point = ((x + u) / 2, (y + v) / 2)
         if not (3 <= u-x <= 28 and 3 <= v-y <= 28):
             continue
-        if ground is not None and on_pitch(project(ground, [point])[0], 1) and near_grass(mask, point):
+        if (ground is not None and bounds(project(ground, [point])[0], margin)
+                and (mask is None or near_grass(mask, point))):
             choices.append((float(score), [float(i) for i in point]))
     return choices
 
@@ -77,7 +79,7 @@ def associate_ball(frames):
         }
 
 
-def process_shot(model, frames, matrices, shot_index, kits, imgsz, *, last_detections=None):
+def process_shot(model, frames, matrices, shot_index, kits, imgsz, *, last_detections=None, court=None):
     import torch
     import ultralytics
     from ultralytics.trackers.byte_tracker import BYTETracker
@@ -85,39 +87,42 @@ def process_shot(model, frames, matrices, shot_index, kits, imgsz, *, last_detec
 
     cfg = Path(ultralytics.__file__).parent / "cfg/trackers/bytetrack.yaml"
     tracker = BYTETracker(IterableSimpleNamespace(**YAML.load(cfg)))
+    bounds = on_pitch if court is None else court.contains
     votes = {}
     result = []
     for index, (frame, projection) in enumerate(zip(frames, matrices)):
         ground = np.linalg.inv(projection) if projection is not None else None
-        mask = grass_mask(frame)
+        mask = grass_mask(frame) if court is None else None
         with torch.inference_mode():
             boxes = model(frame, imgsz=imgsz, conf=.09, classes=[0, 32], device="cpu", verbose=False)[0].boxes.numpy()
         people = boxes[boxes.cls == 0]
         keep = []
         for x, y, u, v in people.xyxy:
             feet = ((x + u) * .5, v)
-            keep.append(near_grass(mask, feet) and
-                        (ground is None or on_pitch(project(ground, [feet])[0], 2)))
+            keep.append((mask is None or near_grass(mask, feet)) and
+                        (ground is None or bounds(project(ground, [feet])[0], 2)))
         tracks = tracker.update(people[np.array(keep, dtype=bool)])
         observations = []
         track_ids = {}
         for x, y, u, v, raw_id, score, _, detection_index in tracks:
             ident = f"{shot_index + 1:02d}-{int(raw_id):02d}"
             track_ids[int(detection_index)] = ident
-            label = jersey(frame, (x, y, u, v), kits)
-            counts = votes.setdefault(ident, {})
-            counts[label] = counts.get(label, 0) + (float(score) if label != "unknown" else .1)
+            label = jersey(frame, (x, y, u, v), kits) if court is None else court.jersey(frame, (x, y, u, v))
+            if court is None:
+                counts = votes.setdefault(ident, {})
+                counts[label] = counts.get(label, 0) + (float(score) if label != "unknown" else .1)
             feet = ((x + u) / 2, v)
             pitch = project(ground, [feet])[0] if ground is not None else None
             observations.append({
                 "id": ident, "box": [round(float(i), 1) for i in (x, y, u, v)],
                 "team": label, "score": round(float(score), 3),
-                "pitch": [round(float(i), 2) for i in pitch] if pitch is not None and on_pitch(pitch) else None,
+                "pitch": [round(float(i), 2) for i in pitch] if pitch is not None and bounds(pitch) else None,
             })
         result.append({
             "projection": projection.tolist() if projection is not None else None,
             "people": observations, "ball": None,
-            "candidates": ball_detections(boxes[boxes.cls == 32], ground, mask),
+            "candidates": ball_detections(boxes[boxes.cls == 32], ground, mask, bounds,
+                                          margin=1 if court is None else 3),
         })
         if last_detections is not None and index == len(matrices)-1:
             tracked = iter(track_ids.get(i) for i in range(sum(keep)))
@@ -127,10 +132,13 @@ def process_shot(model, frames, matrices, shot_index, kits, imgsz, *, last_detec
             )
             last_detections.extend((row[:4].tolist(), float(row[4]), "ball", None)
                                    for row in boxes[boxes.cls == 32].data)
-    for frame in result:
-        for player in frame["people"]:
-            counts = votes[player["id"]]
-            player["team"] = max(counts, key=counts.get)
+    if court is None:
+        for frame in result:
+            for player in frame["people"]:
+                counts = votes[player["id"]]
+                player["team"] = max(counts, key=counts.get)
+    else:
+        stabilize_court_teams(result)
     associate_ball(result)
     return result
 
@@ -153,7 +161,7 @@ def crop_frame(frame, crop):
     return frame[y:y+height, x:x+width]
 
 
-def make_tracks(clip, profile, output, weights, imgsz=1280, threads=4):
+def make_tracks(clip, profile, output, weights, imgsz=1280, threads=4, *, court=None):
     import torch
     from ultralytics import YOLO
 
@@ -176,7 +184,7 @@ def make_tracks(clip, profile, output, weights, imgsz=1280, threads=4):
         crop = profile.get("crop")
         size = cropped_size(size, crop)
         tracks = {
-            "pitchSize": [105, 68], "sourceSize": size, "fps": fps,
+            "pitchSize": [105, 68] if court is None else list(court.size), "sourceSize": size, "fps": fps,
             "subtitle": profile["subtitle"], "sourceCredit": profile["sourceCredit"],
             "sourceUrl": profile.get("sourceUrl", ""), "shots": [], "frames": [],
             "referenceSize": profile["referenceSize"],
@@ -195,10 +203,11 @@ def make_tracks(clip, profile, output, weights, imgsz=1280, threads=4):
                     raise ValueError(f"Shot {i+1} extends past the end of {clip}.")
                 frames.append(crop_frame(frame, crop) if crop is None else crop_frame(frame, crop).copy())
             h, anchors = initial_projection(shot["anchors"], size, profile["referenceSize"])
-            matrices = calibrate(frames, ref-start, h)
+            matrices = calibrate(frames, ref-start, h, lines=None if court is None else court.lines)
             good = sum(m is not None for m in matrices)
             print(f"Shot {i+1}: {shot['title']} | {anchors} anchor inliers | {good}/{len(frames)} calibrated frames", flush=True)
-            observations = process_shot(model, frames, matrices, i, profile["kits"], imgsz)
+            kits = profile["kits"] if court is None else None
+            observations = process_shot(model, frames, matrices, i, kits, imgsz, court=court)
             tracks["shots"].append({"title": shot["title"], "first": len(tracks["frames"]), "length": len(frames)})
             tracks["frames"].extend(dict(record, shot=i, sourceFrame=start+j) for j, record in enumerate(observations))
             balls = sum(f["ball"] is not None for f in observations)
@@ -209,13 +218,14 @@ def make_tracks(clip, profile, output, weights, imgsz=1280, threads=4):
     if breakdown := profile.get("breakdown"):
         index = breakdown_index(tracks["frames"], fps, breakdown)
         tracks["breakdown"] = dict(breakdown, index=index)
-    add_tactics(tracks)
+    if court is None:
+        add_tactics(tracks)
     output.write_text(json.dumps(tracks, separators=(",", ":"), allow_nan=False))
     return tracks
 
 
 def arguments(with_render=False):
-    parser = argparse.ArgumentParser(description="Track a calibrated football broadcast excerpt.")
+    parser = argparse.ArgumentParser(description="Track a calibrated sports broadcast excerpt.")
     parser.add_argument("--clip", type=Path, required=True, help="Local source broadcast MP4.")
     parser.add_argument("--profile", type=Path, required=True, help="Shot timing, pitch anchors, and kit colors.")
     parser.add_argument("--out", type=Path, default=Path("outputs"))
@@ -223,7 +233,7 @@ def arguments(with_render=False):
     parser.add_argument("--imgsz", type=int, default=1280)
     parser.add_argument("--threads", type=int, default=min(4, os.cpu_count() or 1))
     if with_render:
-        parser.add_argument("--layout", choices=("dashboard", "footage", "broadcast"), help="Override the profile's video layout.")
+        parser.add_argument("--layout", choices=("dashboard", "footage", "broadcast"), help="Override the football profile's video layout.")
         parser.add_argument("--reuse-tracks", action="store_true", help="Render the current clip with existing tracks.json.")
         parser.add_argument("--no-square", action="store_true", help="Skip the optional 1080×1080 cut.")
         parser.add_argument("--stills-only", action="store_true", help="Write preview PNGs and the viewer, but no MP4.")
@@ -233,5 +243,7 @@ def arguments(with_render=False):
 if __name__ == "__main__":
     args = arguments()
     args.out.mkdir(parents=True, exist_ok=True)
-    make_tracks(args.clip, json.loads(args.profile.read_text()), args.out / "tracks.json",
-                args.weights or args.out / "yolo11n.pt", args.imgsz, args.threads)
+    profile = json.loads(args.profile.read_text())
+    court = Court(profile["teams"]) if profile.get("sport") == "basketball" else None
+    make_tracks(args.clip, profile, args.out / "tracks.json",
+                args.weights or args.out / "yolo11n.pt", args.imgsz, args.threads, court=court)
