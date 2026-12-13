@@ -1,10 +1,11 @@
 import unittest
 
-from var_offside import Camera, frame_image, player_faces, prepare_review
+from var_offside import SCENE, Camera, frame_image, player_faces, prepare_review
 
 
 class OffsideReviewTests(unittest.TestCase):
-    def setup_review(self, attacker_x=18, ball_x=26, second_x=20, goal_x=0, **kwargs):
+    def setup_review(self, attacker_x=18, attacker_y=40, ball_x=26, ball_y=44, second_x=20,
+                     second_y=43, goal_x=0, **kwargs):
         def x(value):
             return 105 - value if goal_x else value
 
@@ -13,12 +14,12 @@ class OffsideReviewTests(unittest.TestCase):
             "projection": [[10, 0, 0], [0, 10, 0], [0, 0, 1]],
             "people": [
                 {"id": "keeper", "team": "unknown", "pitch": [x(2), 32]},
-                {"id": "back", "team": "arsenal", "pitch": [x(second_x), 43]},
+                {"id": "back", "team": "arsenal", "pitch": [x(second_x), second_y]},
                 {"id": "wing", "team": "arsenal", "pitch": [x(second_x + 5), 52]},
-                {"id": "receiver", "team": "madrid", "pitch": [x(attacker_x), 40]},
+                {"id": "receiver", "team": "madrid", "pitch": [x(attacker_x), attacker_y]},
                 {"id": "unprojected", "team": "arsenal", "pitch": None},
             ],
-            "ball": {"pitch": [x(ball_x), 44]},
+            "ball": {"pitch": [x(ball_x), ball_y]},
         }
         tracks = {"pitchSize": [105, 68], "fps": 30, "frames": [frame]}
         return prepare_review(tracks, 240, "receiver", "arsenal", goal_x,
@@ -55,3 +56,17 @@ class OffsideReviewTests(unittest.TestCase):
         image = frame_image(review, player_faces(review), 176)
         self.assertEqual(image.size, (1920, 1080))
         self.assertEqual(review.attacker.x, 18)
+
+    def test_camera_keeps_wide_pass_subjects_visible_throughout_orbit(self):
+        for goal_x in (0, 105):
+            review = self.setup_review(attacker_x=3, attacker_y=67, second_x=48, second_y=1,
+                                       ball_x=70, ball_y=32, goal_x=goal_x)
+            for step in range(21):
+                for name, point in (
+                    ("receiver", (review.attacker.x, review.attacker.y, 1.78)),
+                    ("opponent", (review.defender.x, review.defender.y, 1.78)),
+                    ("ball", (*review.ball, .20)),
+                ):
+                    with self.subTest(goal_x=goal_x, step=step, subject=name):
+                        x, y = Camera(review, step / 20)([point])[0]
+                        self.assertTrue(95 < x < SCENE[0] - 95 and 100 < y < SCENE[1] - 54, (x, y))

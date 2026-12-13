@@ -18,6 +18,8 @@ SIZE = (1920, 1080)
 FPS = 30
 SCENE = (1256, 808)
 SCENE_ORIGIN = (64, 196)
+SCENE_CENTER = np.array([SCENE[0] * .50, SCENE[1] * .55])
+FOCAL_LENGTH = 1110
 INK = "#f4f7ff"
 MUTED = "#a1b6cf"
 CYAN = "#65dfff"
@@ -103,17 +105,30 @@ class Camera:
         distance = 65 - 14 * orbit
         offset = np.array([sign * math.cos(angle) * math.cos(elevation),
                            sign * math.sin(angle) * math.cos(elevation), math.sin(elevation)])
-        self.eye = self.target + offset * distance
         self.forward = -offset
         self.right = np.cross(self.forward, (0, 0, 1))
         self.right /= np.linalg.norm(self.right)
         self.up = np.cross(self.right, self.forward)
+        subjects = [(p.x + dx, p.y + dy, z) for p in (review.attacker, review.defender)
+                    for dx in (-.6, .6) for dy in (-.6, .6) for z in (0, 1.78)]
+        subjects.append((*review.ball, .20))
+        rel = np.asarray(subjects) - self.target
+        horizontal = rel @ self.right
+        vertical = rel @ self.up
+        # Reserve room for track labels and the scene overlays while fitting the three subjects.
+        required_depth = np.maximum.reduce((
+            FOCAL_LENGTH * np.abs(horizontal) / (SCENE_CENTER[0] - 96),
+            FOCAL_LENGTH * vertical / (SCENE_CENTER[1] - 101),
+            -FOCAL_LENGTH * vertical / (SCENE[1] - 55 - SCENE_CENTER[1]),
+            np.full(len(rel), 3),
+        ))
+        distance = max(distance, np.max(required_depth - rel @ self.forward))
+        self.eye = self.target + offset * distance
 
     def __call__(self, points):
         rel = np.asarray(points) - self.eye
         z = np.maximum(rel @ self.forward, 3)
-        return np.column_stack((SCENE[0] * .50 + 1110 * (rel @ self.right) / z,
-                                SCENE[1] * .55 - 1110 * (rel @ self.up) / z))
+        return SCENE_CENTER + FOCAL_LENGTH * np.column_stack((rel @ self.right, -rel @ self.up)) / z[:, None]
 
 
 def polygon(points):
