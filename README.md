@@ -59,4 +59,15 @@ The showcase uses the same weights and `--imgsz` as the tracking run. Its full-s
 
 Showcase footage: beIN SPORTS broadcast via the supplied Loom recording. The alternate profile uses Arsenal’s official highlights. Detection and tracking use [Ultralytics YOLO11n](https://docs.ultralytics.com/models/yolo11/) and [ByteTrack](https://github.com/FoundationVision/ByteTrack); calibration uses [OpenCV](https://opencv.org/). Source footage and full renders are not included. Use footage you have permission to share.
 
+## Volleyball pose & 2D court tracker
+
+The repository also includes a behind-the-baseline indoor volleyball pipeline (`volleyball_run.py`, `volleyball_track.py`, `volleyball_court.py`, `volleyball_visuals.py`) calibrated to a regulation 9 × 18 m court (`volleyball-profile.json`):
+
+```sh
+python volleyball_run.py --clip outputs/volleyball/uci_ucla_rally.mp4 \
+  --profile volleyball-profile.json --out outputs/volleyball/render
+```
+
+It runs YOLO11s-pose with ByteTrack on the court ROI, projects player foot positions onto a 2D top-down tactical court with defensive coverage hulls and motion trails, and exports both a 1080 × 1350 master MP4 and an under-10 MB iMessage-compatible MP4.
+
 Run the tests with `python -m unittest discover -s tests`.
