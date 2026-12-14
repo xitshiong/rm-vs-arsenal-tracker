@@ -120,21 +120,23 @@ def track_volleyball_clip(clip_path, profile, weights_path, *, imgsz=1280, conf=
                     fx, fy = _foot_point(full_box, full_kpts)
                     raw_court = project_points([fx, fy], h_img_to_court)
                     cx, cy = float(raw_court[0]), float(raw_court[1])
-                    if not is_on_court(cx, cy):
-                        continue
+                    on_court_now = is_on_court(cx, cy)
 
-                    # Estimate standing baseline & rapid vertical jump (ignoring perspective run-up)
+                    # Compute jump lift before rejecting an already-tracked player whose airborne
+                    # ankle projection temporarily drifts outside court bounds
                     bh = float(full_box[3] - full_box[1])
-                    height_hist[tid].append(bh)
-                    standing_h = float(np.median(height_hist[tid]))
-
-                    foot_y_hist[tid].append(fy)
+                    standing_h = float(np.median(height_hist[tid])) if height_hist[tid] else bh
                     ground_y = float(np.percentile(foot_y_hist[tid], 85)) if len(foot_y_hist[tid]) >= 6 else fy
                     lift_px = max(0.0, ground_y - fy)
                     jump_cm = 0.0
-                    # True jump: rapid foot lift without perspective bbox-height shrinkage
                     if standing_h > 50.0 and bh >= standing_h * 0.92 and lift_px > standing_h * 0.16:
                         jump_cm = float(np.clip((lift_px / standing_h) * 185.0, 0.0, 95.0))
+
+                    if not on_court_now and not (tid in smooth_court and jump_cm >= 22.0):
+                        continue
+
+                    height_hist[tid].append(bh)
+                    foot_y_hist[tid].append(fy)
 
                     # Stabilize team classification per track
                     raw_team = classify_team(cx, cy, frame, full_box)
