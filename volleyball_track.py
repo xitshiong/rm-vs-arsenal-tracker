@@ -132,19 +132,22 @@ def track_volleyball_clip(clip_path, profile, weights_path, *, imgsz=1280, conf=
                     if standing_h > 50.0 and bh >= standing_h * 0.92 and lift_px > standing_h * 0.16:
                         jump_cm = float(np.clip((lift_px / standing_h) * 185.0, 0.0, 95.0))
 
-                    if not on_court_now and not (tid in smooth_court and jump_cm >= 22.0):
+                    airborne = jump_cm >= 22.0 and tid in smooth_court
+                    if not on_court_now and not airborne:
                         continue
 
                     height_hist[tid].append(bh)
                     foot_y_hist[tid].append(fy)
 
-                    # Stabilize team classification per track
-                    raw_team = classify_team(cx, cy, frame, full_box)
-                    team_votes[tid][raw_team] += 1
+                    # Stabilize team classification per track from grounded frames
+                    if not airborne or not team_votes[tid]:
+                        vote_cx, vote_cy = smooth_court[tid] if airborne else (cx, cy)
+                        raw_team = classify_team(vote_cx, vote_cy, frame, full_box)
+                        team_votes[tid][raw_team] += 1
                     team = team_votes[tid].most_common(1)[0][0]
 
                     # Keep ground-plane court coordinate steady while airborne
-                    if jump_cm >= 22.0 and tid in smooth_court:
+                    if airborne:
                         target_cx, target_cy = smooth_court[tid]
                         alpha_c = 0.12
                     else:
