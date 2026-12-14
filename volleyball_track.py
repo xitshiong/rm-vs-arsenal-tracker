@@ -58,7 +58,7 @@ def track_volleyball_clip(clip_path, profile, weights_path, *, imgsz=1280, conf=
         profile["anchors"], frame_size=(width, height), reference_size=ref_size
     )
 
-    roi_y = profile.get("roiY", [0, height])
+    roi_y = profile.get("roiY", [0, ref_size[1]])
     ry0 = max(0, min(height - 1, int(round(roi_y[0] * height / ref_size[1]))))
     ry1 = max(ry0 + 1, min(height, int(round(roi_y[1] * height / ref_size[1]))))
 
