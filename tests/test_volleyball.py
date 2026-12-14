@@ -33,6 +33,7 @@ class VolleyballTrackerTests(unittest.TestCase):
         self.assertTrue(is_on_court(4.5, 14.0))
         self.assertTrue(is_on_court(1.2, 19.5))   # near-side server behind baseline
         self.assertTrue(is_on_court(4.5, 4.0))    # far-side defender
+        self.assertTrue(is_on_court(5.0, -1.8))   # far-side server run-up behind baseline
         self.assertFalse(is_on_court(-2.5, 5.0))  # far-left bench
         self.assertFalse(is_on_court(-0.8, 17.2))  # near-left line judge
         self.assertFalse(is_on_court(12.0, 9.0))  # up-referee on stand

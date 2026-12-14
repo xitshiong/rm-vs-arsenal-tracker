@@ -61,7 +61,7 @@ def is_on_court(cx, cy):
     if cx < -0.15 and cy > 15.0:
         return False
     in_near = (-1.6 <= cx <= COURT_WIDTH_M + 1.8) and (8.4 <= cy <= COURT_LENGTH_M + 2.4)
-    in_far = (-0.45 <= cx <= COURT_WIDTH_M + 0.45) and (-0.8 <= cy < 8.4)
+    in_far = (-0.45 <= cx <= COURT_WIDTH_M + 0.45) and (-2.4 <= cy < 8.4)
     return in_near or in_far
 
 
