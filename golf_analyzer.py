@@ -9,6 +9,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+from scipy.interpolate import PchipInterpolator
+from scipy.signal import savgol_filter
 
 
 PHASES = ("Address", "Backswing", "Top", "Downswing", "Impact", "Follow-through", "Finish")
@@ -24,27 +26,32 @@ CLUB, TEAL, GOLD = "#c85a32", "#337b71", "#a98038"
 def sampled_frames(clip, fps, first=0, stop=None):
     capture = cv2.VideoCapture(str(clip))
     try:
-        source_fps = capture.get(cv2.CAP_PROP_FPS)
-        if not capture.isOpened() or not math.isfinite(source_fps) or source_fps <= 0:
-            raise ValueError(f"Cannot read video or frame rate: {clip}")
-        source_index = -1
-        frame = None
-        if first:
-            source_index = round(first * source_fps / fps) - 1
-            if not capture.set(cv2.CAP_PROP_POS_FRAMES, source_index + 1):
-                raise ValueError(f"Cannot seek to the swing in {clip}")
+        if not capture.isOpened():
+            raise ValueError(f"Cannot read video: {clip}")
+        capture.set(cv2.CAP_PROP_ORIENTATION_AUTO, 1)
+        ok, previous = capture.read()
+        if not ok:
+            raise ValueError(f"No video frames: {clip}")
+        origin = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000
+        nominal = capture.get(cv2.CAP_PROP_FPS)
+        interval = 1 / nominal if math.isfinite(nominal) and nominal > 0 else 1 / fps
+        last_time = 0.
         index = first
         while stop is None or index < stop:
-            target = round(index * source_fps / fps)
-            while source_index < target:
-                ok, frame = capture.read()
-                if not ok:
-                    if stop is not None:
-                        raise ValueError(f"Video ended before cached frame {index}: {clip}")
-                    return
-                source_index += 1
-            yield frame
-            index += 1
+            ok, frame = capture.read()
+            timestamp = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000 - origin if ok else last_time + interval
+            if not math.isfinite(timestamp) or timestamp <= last_time:
+                timestamp = last_time + interval
+            boundary = (last_time + timestamp) / 2 if ok else timestamp
+            while (stop is None or index < stop) and index / fps < boundary - 1e-8:
+                yield previous
+                index += 1
+            if not ok:
+                if stop is not None and index < stop:
+                    raise ValueError(f"Video ended before cached frame {index}: {clip}")
+                return
+            interval = timestamp - last_time
+            previous, last_time = frame, timestamp
     finally:
         capture.release()
 
@@ -113,19 +120,26 @@ def detect_phases(points, fps, clubs=None):
     lift = baseline[1] - relative[:, 1]
     candidates = np.arange(max(3, round(.25 * fps)), len(points) - max(5, round(.45 * fps)))
     score = lift + .35 * excursion
-    return_low = np.minimum.accumulate(excursion[::-1])[::-1]
-    candidates = candidates[(return_low[candidates] < .38) & (lift[candidates] > .22)]
-    if not len(candidates):
-        raise ValueError("Could not find a complete backswing and return toward address.")
+    candidates = candidates[lift[candidates] > .22]
     peaks = candidates[(score[candidates] >= score[candidates - 1]) &
                        (score[candidates] >= score[candidates + 1])]
-    top = int(max(peaks if len(peaks) else candidates, key=lambda i: score[i]))
+    for peak in peaks:
+        end_down = min(len(points) - 3, peak + max(4, round(1.3 * fps)))
+        descent = np.arange(peak + 2, end_down + 1)
+        lows = descent[(excursion[descent] <= excursion[descent - 1]) &
+                       (excursion[descent] <= excursion[descent + 1]) &
+                       (excursion[descent] < min(.38, excursion[peak] * .78)) &
+                       (lift[peak] - lift[descent] > .19)]
+        if len(lows):
+            top, impact = int(peak), int(lows[0])
+            break
+    else:
+        raise ValueError("Could not find a complete backswing and return toward address.")
     quiet = np.flatnonzero(excursion[:top] < max(.065, .13 * excursion[top]))
     takeaway = min(top - 1, int(quiet[-1]) + 1) if len(quiet) else 1
-    end_down = min(len(points) - 3, top + max(4, round(1.3 * fps)))
-    descent = np.arange(top + 2, end_down + 1)
-    impact_score = excursion[descent].copy()
     if clubs is not None:
+        descent = np.arange(max(top + 2, impact - 2), min(len(points) - 2, impact + 3))
+        impact_score = excursion[descent].copy()
         coords, tracked = clubs
         reference = coords[max(0, takeaway - round(.25 * fps)):takeaway]
         address_mask = tracked[max(0, takeaway - round(.25 * fps)):takeaway]
@@ -133,13 +147,13 @@ def detect_phases(points, fps, clubs=None):
             ground = np.median(reference[address_mask], axis=0)
             distance = np.linalg.norm(coords[descent] - ground, axis=1) / height[descent]
             impact_score += np.where(tracked[descent], .22 * np.minimum(distance, 1.2), .12)
-    impact = int(descent[np.argmin(impact_score)])
+            impact = int(descent[np.argmin(impact_score)])
     speed = smooth(np.linalg.norm(np.diff(relative, axis=0, prepend=relative[:1]), axis=1) * fps,
                    max(1, round(.08 * fps)))
     after = min(len(points) - 1, impact + max(2, round(.24 * fps)))
     hold = max(2, round(.2 * fps))
     finish = next((i for i in range(after, len(points) - hold + 1)
-                   if np.max(speed[i:i + hold]) < .40 and lift[i] > .18), None)
+                   if np.max(speed[i:i + hold]) < .62 and lift[i] > .18), None)
     if finish is None:
         end = min(len(points), impact + max(3, round(1.5 * fps)))
         finish = int(after + np.argmin(speed[after:end])) if end > after else after
@@ -162,7 +176,7 @@ def shaft_candidates(frame, grip, scale):
                          borderMode=cv2.BORDER_REPLICATE)
 
     offset = max(1.4, scale * .012)
-    lengths = np.arange(23, 64, 2)
+    lengths = np.arange(10, 64, 2)
     coordinates, shaft, scores = [], [], []
     for shift in scale * np.array([-.082, -.055, -.028, 0, .028, .055, .082]):
         center = sample(shift)
@@ -179,7 +193,9 @@ def shaft_candidates(frame, grip, scale):
             core = np.minimum(contrast, 30).mean(axis=1) * (0.45 + .55 * consistency)
             endpoint = np.minimum(blob[:, end-2:end+2], 42).mean(axis=1)
             continuation = np.minimum(blob[:, end+2:end+5], 42).mean(axis=1)
-            shaft.append(core * (.55 + .45 * coverage) + .33 * np.maximum(endpoint-continuation, 0)
+            tip = np.maximum(endpoint-continuation, 0)
+            support = min(1, (end-7) / 19)
+            shaft.append(core * (.55 + .45 * coverage) * support + .40 * tip
                          - 10 * abs(shift) / scale)
             scores.append(coverage)
         coordinates.append(base[:, lengths, :] + normals[:, None] * shift)
@@ -189,16 +205,20 @@ def shaft_candidates(frame, grip, scale):
     return coords, np.where(valid, np.asarray(shaft).T, -np.inf), np.asarray(scores).T
 
 
-def track_club(clip, points, start, fps, markers):
+def track_club(clip, points, start, fps, markers, anchors=()):
     grips = grip_point(points)
-    head, feet, _, _ = body_geometry(points)
+    head, feet, hips, _ = body_geometry(points)
     height = smooth(np.maximum(feet[:, 1] - head[:, 1], 25), max(1, round(.15 * fps)))
     coords = np.full_like(grips, np.nan)
     tracked = np.zeros(len(points), dtype=bool)
     confidence = np.zeros(len(points))
     last_vector = None
+    last_index = None
     address_length = None
     ground = None
+    verified = {round(second * fps) - start: np.asarray(xy) for second, *xy in anchors
+                if 0 <= round(second * fps) - start < len(points)}
+    keys = sorted(verified)
     for i, frame in enumerate(sampled_frames(clip, fps, start, start + len(points))):
         ratio = min(1, 1280 / frame.shape[1])
         work = cv2.resize(frame, None, fx=ratio, fy=ratio, interpolation=cv2.INTER_AREA)
@@ -207,62 +227,105 @@ def track_club(clip, points, start, fps, markers):
         vectors = (ends - grip) / scale
         lengths = np.linalg.norm(vectors, axis=-1)
         ranked = score.copy()
+        if keys:
+            expected = np.array([np.interp(i, keys, [verified[k][axis] for k in keys])
+                                 for axis in range(2)])
+            discrepancy = np.linalg.norm(ends - expected * ratio, axis=-1) / scale
+            ranked -= 28 * discrepancy
+            ranked[discrepancy > .08] = -np.inf
         if address_length is not None:
-            ranked -= 8 * np.maximum(lengths - address_length - .08, 0)
-            ranked -= 3 * np.abs(lengths - address_length)
-        if i < markers["Backswing"] - round(.14 * fps):
-            ranked -= 20 * np.maximum(0, grip[1] + .35 * scale - ends[..., 1]) / scale
+            ranked -= 16 * np.maximum(lengths - address_length * 1.12, 0)
+            ranked -= 5 * np.abs(lengths - address_length)
+        at_address = i < markers["Backswing"] - round(.14 * fps)
+        if at_address:
+            outward = np.clip((grips[i, 0] - hips[i, 0]) / height[i] * 6, -1, 1)
+            ranked -= 25 * np.maximum(0, .44 - vectors[..., 1])
+            ranked -= 20 * np.maximum(0, .20 - lengths)
+            ranked -= 28 * np.maximum(0, -vectors[..., 0] * outward)
         if ground is not None and abs(i - markers["Impact"]) <= 2:
             anchor, anchor_grip, anchor_height = ground
             reference = anchor_grip + (anchor - anchor_grip) * (height[i] / anchor_height)
             reference += (feet[i] - feet[0]) * .65
             ranked -= 16 * np.linalg.norm((ends - reference * ratio) / scale, axis=-1)
-        if last_vector is not None:
-            delta = np.linalg.norm(vectors - last_vector, axis=-1)
-            ranked -= (2.8 if markers["Backswing"] <= i < markers["Finish"] else 6.0) * delta
+        if last_vector is not None and abs(i - markers["Impact"]) > 1:
+            active = markers["Backswing"] <= i < markers["Finish"]
+            angular_error = np.abs(np.arctan2(
+                last_vector[0] * vectors[..., 1] - last_vector[1] * vectors[..., 0],
+                vectors @ last_vector))
+            gate = min(np.pi, (.53 if active else .16) * (i - last_index) * 30 / fps + .16)
+            ranked -= (4 if active else 7) * angular_error
+            ranked[angular_error > gate] = -np.inf
         a, b = np.unravel_index(np.argmax(ranked), ranked.shape)
         other = np.minimum((np.arange(len(ends)) - a) % len(ends),
                            (a - np.arange(len(ends))) % len(ends)) > 8
         separation = ranked[a, b] - ranked[other].max() if np.isfinite(ranked[a, b]) else 0
-        raw = score[a, b]
+        raw = score[a, b] if np.isfinite(ranked[a, b]) else -np.inf
         confidence[i] = np.clip(.055 * max(0, raw) + .13 * separation + .18 * coverage[a, b], 0, 1)
         speed = np.linalg.norm(grips[i] - grips[max(0, i-1)]) * fps / height[i]
-        if (raw >= (8.5 if speed > 2.5 else 6.1) and coverage[a, b] >= .37
+        if i in verified or (raw >= (8.5 if speed > 2.5 else 6.1) and coverage[a, b] >= .37
                 and separation >= .45 and confidence[i] >= .54
                 and max(points[i, 15, 2], points[i, 16, 2]) >= .38):
             tracked[i] = True
-            coords[i] = ends[a, b] / ratio
-            last_vector = vectors[a, b]
-            if i < markers["Backswing"]:
-                length = lengths[a, b]
+            coords[i] = verified[i] if i in verified else ends[a, b] / ratio
+            last_vector = (coords[i] - grips[i]) / height[i]
+            if i in verified:
+                confidence[i] = 1.
+            last_index = i
+            if at_address:
+                length = np.linalg.norm(last_vector)
                 address_length = length if address_length is None else .85 * address_length + .15 * length
                 if ground is None:
                     ground = (coords[i].copy(), grips[i].copy(), height[i])
+    if not tracked.any():
+        raise ValueError("No usable shaft detections; use a well-lit shot with a visible club.")
+    address = np.flatnonzero(tracked[:max(1, markers["Backswing"] - round(.14*fps))])
+    if len(address):
+        ground = (np.median(coords[address], axis=0), None, None)
+    coords, tracked = stabilize_club(coords, grips, height, tracked, markers, ground, fps, verified)
+    return coords, tracked, confidence
+
+
+def stabilize_club(coords, grips, height, tracked, markers, ground, fps, verified=()):
+    coords, tracked = coords.copy(), tracked.copy()
     observed = np.flatnonzero(tracked)
+    address = observed[observed < markers["Backswing"]]
+    calibration = address if len(address) else observed
+    length = np.median(np.linalg.norm(coords[calibration] - grips[calibration], axis=1) / height[calibration])
     for previous, i, following in zip(observed, observed[1:], observed[2:]):
-        if following - previous > max(3, round(.20 * fps)):
+        if i in verified or following - previous > max(3, round(.30 * fps)):
             continue
         before, now, after = (coords[j] - grips[j] for j in (previous, i, following))
         angle = np.unwrap(np.arctan2([before[1], after[1], now[1]], [before[0], after[0], now[0]]))
-        if abs(angle[1] - angle[0]) < .65 and abs(angle[2] - (angle[0]+angle[1])/2) > 1.05:
+        expected = np.interp(i, [previous, following], angle[:2])
+        error = abs(np.arctan2(np.sin(angle[2]-expected), np.cos(angle[2]-expected)))
+        if abs(angle[1] - angle[0]) < 1.0 and error > .60:
             tracked[i] = False
     impact = markers["Impact"]
     constraints = tracked.copy()
     if ground is not None and not tracked[impact]:
-        anchor, anchor_grip, anchor_height = ground
-        coords[impact] = (anchor_grip + (anchor - anchor_grip) * (height[impact] / anchor_height)
-                          + (feet[impact] - feet[0]) * .65)
+        anchor, _, _ = ground
+        coords[impact] = anchor
         constraints[impact] = True
     valid = np.flatnonzero(constraints)
-    if not tracked.any():
-        raise ValueError("No usable shaft detections; use a well-lit shot with a visible club.")
-    missing = np.flatnonzero(~constraints)
-    angles = np.unwrap(np.arctan2(*(coords[valid] - grips[valid])[:, ::-1].T))
-    radii = np.linalg.norm(coords[valid] - grips[valid], axis=1) / height[valid]
-    angle = np.interp(missing, valid, angles)
-    radius = np.interp(missing, valid, radii) * height[missing]
-    coords[missing] = grips[missing] + np.column_stack((np.cos(angle), np.sin(angle))) * radius[:, None]
-    return coords, tracked, confidence
+    vectors = coords[valid] - grips[valid]
+    angles = np.unwrap(np.arctan2(vectors[:, 1], vectors[:, 0]))
+    radii = np.clip(np.linalg.norm(vectors, axis=1) / height[valid], .24 * length, 1.12 * length)
+    time = np.clip(np.arange(len(grips)), valid[0], valid[-1])
+    polar = np.column_stack((angles, radii))
+    polar = (PchipInterpolator(valid, polar)(time) if len(valid) > 1
+             else np.broadcast_to(polar, (len(time), 2)).copy())
+    window = min(len(time) if len(time) % 2 else len(time)-1, 2 * max(2, round(.12 * fps)) + 1)
+    if window >= 5:
+        polar = savgol_filter(polar, window, 2, axis=0, mode="nearest")
+    angle, radius = polar.T
+    radius = np.clip(radius, .24 * length, 1.12 * length) * height
+    if constraints[impact]:
+        impact_anchor = np.searchsorted(valid, impact)
+        delta = (angles[impact_anchor] - angle[impact] + np.pi) % (2*np.pi) - np.pi
+        weight = np.maximum(0, 1 - np.abs(time-impact) / max(2, round(.10 * fps))) ** 2
+        angle += weight * delta
+        radius += weight * (radii[impact_anchor] * height[impact] - radius[impact])
+    return grips + np.column_stack((np.cos(angle), np.sin(angle))) * radius[:, None], tracked
 
 
 def frame_metrics(points, club, markers, golfer_height):
@@ -280,7 +343,7 @@ def frame_metrics(points, club, markers, golfer_height):
             for i, (g, t, h) in enumerate(zip(gap, lean, head_delta))]
 
 
-def analyze(clip, fps, golfer_height, bounds):
+def analyze(clip, fps, golfer_height, bounds, anchors=()):
     poses, size = pose_sequence(clip, fps)
     first, last = bounds
     initial = detect_phases(poses[first:last], fps)
@@ -289,9 +352,9 @@ def analyze(clip, fps, golfer_height, bounds):
     points = poses[offset:stop]
     markers = {label: (0 if label == "Address" else index + first - offset)
                for label, index in initial.items()}
-    coords, tracked, confidence = track_club(clip, points, offset, fps, markers)
+    coords, tracked, confidence = track_club(clip, points, offset, fps, markers, anchors)
     refined = detect_phases(points, fps, (coords, tracked))
-    if tracked[refined["Impact"]] and abs(refined["Impact"] - markers["Impact"]) <= 2:
+    if not anchors and tracked[refined["Impact"]] and abs(refined["Impact"] - markers["Impact"]) <= 2:
         markers["Impact"] = refined["Impact"]
         markers["Follow-through"] = refined["Follow-through"]
         markers["Finish"] = refined["Finish"]
@@ -349,11 +412,11 @@ def fit_region(tracks, aspect):
     extent = np.clip(extent, (0, 0), (width, height))
     lo, hi = extent.min(axis=0), extent.max(axis=0)
     center = (hi + lo) / 2
-    window_width = max((hi[0]-lo[0]) * 1.18, (hi[1]-lo[1]) * 1.25 * aspect)
-    window_width = min(window_width, width, height * aspect)
+    window_width = max((hi[0]-lo[0]) * 1.14, (hi[1]-lo[1]) * 1.15 * aspect, 1)
     window_height = window_width / aspect
-    origin = np.clip(center - np.array([window_width, window_height]) / 2,
-                     (0, 0), (width-window_width, height-window_height))
+    window = np.array([window_width, window_height])
+    spare = np.array([width, height]) - window
+    origin = np.clip(center - window / 2, np.minimum(0, spare), np.maximum(0, spare))
     return (*origin, window_width, window_height)
 
 
@@ -406,25 +469,27 @@ class SwingRenderer:
 
     def diagram_point(self, xy):
         x, y = self.footage_point(xy)
-        return 540 + (x - 490) * .565, 1037 + y * .565
+        return 540 + (x - 490) * .59, 1027 + y * .59
 
     def draw_skeleton(self, d, record, transform, detailed):
         pose = {int(j): (transform(v[:2]), v[2]) for j, v in record["pose"].items()}
-        color = TEAL if detailed else "#f0ead2"
-        for a, b in BONES if detailed else ((11, 12), (23, 24), (11, 23), (12, 24)):
-            if min(pose[a][1], pose[b][1]) >= .33:
-                segment(d, pose[a][0], pose[b][0], color, 5 if detailed else 3)
+        color = TEAL if detailed else "#fff4d7"
         shoulders = np.mean([pose[11][0], pose[12][0]], axis=0)
         hips = np.mean([pose[23][0], pose[24][0]], axis=0)
-        segment(d, shoulders, hips, color, 5 if detailed else 3)
-        for j in (11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28) if detailed else (11, 12, 23, 24):
+        head = pose[0][0]
+        lines = [(pose[a][0], pose[b][0]) for a, b in BONES
+                 if min(pose[a][1], pose[b][1]) >= .26]
+        lines.extend(((shoulders, hips), (head, shoulders)))
+        if not detailed:
+            for a, b in lines:
+                segment(d, a, b, INK, 8)
+        for a, b in lines:
+            segment(d, a, b, color, 5 if detailed else 4)
+        for j in (11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28):
             p, confidence = pose[j]
-            if confidence >= .33:
-                dot(d, p, 7 if detailed else 6, PAPER if detailed else color, color, 3)
-        if detailed:
-            head = pose[0][0]
-            segment(d, head, shoulders, color, 4)
-            dot(d, head, 14, CARD, color, 4)
+            if confidence >= .26:
+                dot(d, p, 7, PAPER if detailed else color, color if detailed else INK, 2)
+        dot(d, head, 13, CARD if detailed else None, color, 4)
 
     def draw_path(self, d, start, index, transform, width):
         # Each run uses a continuous dash phase, even when estimated points are close together.
@@ -447,13 +512,15 @@ class SwingRenderer:
     def draw_footage(self, canvas, frame, record, index):
         x, y, w, h = self.footage
         image = cv2.warpAffine(frame, self.source_to_footage, (w, h), flags=cv2.INTER_LINEAR,
-                               borderMode=cv2.BORDER_REPLICATE)
+                               borderMode=cv2.BORDER_CONSTANT, borderValue=(224, 230, 230))
         image = Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
         d = ImageDraw.Draw(image)
         transform = self.footage_point
         segment(d, *(transform(p) for p in self.plane), "#a4d4c8", 2, dashed=True)
         self.draw_skeleton(d, record, transform, False)
         self.draw_path(d, index - round(.30 * self.tracks["fps"]), index, transform, 4)
+        segment(d, transform(record["grip"]), transform(self.club[index]), "#fff4d7", 3,
+                dashed=not self.tracked[index])
         dot(d, transform(self.club[index]), 9, CLUB if self.tracked[index] else BG, CLUB, 3)
         d.rounded_rectangle((23, 23, 265, 70), radius=19, fill="#23362f")
         text(d, (41, 37), "01  /  SWING FOOTAGE", 18, BG, "mono")
@@ -567,6 +634,8 @@ def main():
     parser.add_argument("--golfer-height-cm", type=float, default=150.,
                         help="Golfer height used to estimate on-screen head movement (default: 150 cm).")
     parser.add_argument("--reuse-tracks", action="store_true", help="Rerender from the output folder's golf_tracks.json.")
+    parser.add_argument("--club-anchors", type=Path,
+                        help="Optional JSON array of verified clubhead points: [source seconds, x, y].")
     args = parser.parse_args()
     if args.fps < 5 or not math.isfinite(args.golfer_height_cm) or args.golfer_height_cm <= 0:
         parser.error("Provide a frame rate of at least 5 and a positive, finite golfer height.")
@@ -581,7 +650,14 @@ def main():
             parser.error("The cached tracks do not match --clip and --fps.")
     else:
         bounds = round(args.start*args.fps), round(args.end*args.fps) if args.end is not None else None
-        tracks = analyze(args.clip, args.fps, args.golfer_height_cm, bounds)
+        anchors = json.loads(args.club_anchors.read_text()) if args.club_anchors else ()
+        if not isinstance(anchors, (list, tuple)) or any(
+            not isinstance(row, list) or len(row) != 3 or
+            not all(isinstance(value, (int, float)) and math.isfinite(value) and value >= 0 for value in row)
+            for row in anchors
+        ):
+            parser.error("--club-anchors must contain non-negative [source seconds, x, y] triples.")
+        tracks = analyze(args.clip, args.fps, args.golfer_height_cm, bounds, anchors)
         data.write_text(json.dumps(tracks, separators=(",", ":"), allow_nan=False))
     render_outputs(args.clip, tracks, args.out)
     print(f"Wrote {len(tracks['frames'])} frames to {args.out.resolve()}")
